@@ -66,6 +66,17 @@ export const RemotionRoot: React.FC = () => {
           durationInFrames: Math.max(1, Math.round(props.durationSeconds * 30)),
         })}
       />
+      <Composition
+        id="TalkingHeadEditHorizontal"
+        component={TalkingHeadEdit}
+        fps={30}
+        width={1920}
+        height={1080}
+        defaultProps={{ ...defaultTalkingHeadProps, format: 'horizontal' }}
+        calculateMetadata={({ props }: { props: TalkingHeadEditProps }) => ({
+          durationInFrames: Math.max(1, Math.round(props.durationSeconds * 30)),
+        })}
+      />
     </>
   );
 };
