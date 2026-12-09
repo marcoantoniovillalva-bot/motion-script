@@ -16,6 +16,7 @@
     "render:edit:horizontal": "node render-edit-horizontal.mjs",
     "broll:check": "node scripts/validate-broll-plan.mjs",
     "qc": "node scripts/qc-render-cli.mjs",
+    "test": "node --test \"tests/*.test.mjs\"",
     "captions:translate": "node scripts/translate-captions.mjs",
     "render:raw": "remotion render src/index.ts VerticalReel renders/out.mp4",
     "script:parse": "node parse-script.mjs",

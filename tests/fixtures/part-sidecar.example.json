@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "range": [0, 299],
+  "frames": 300,
+  "durationSeconds": 10,
+  "width": 1920,
+  "height": 1080,
+  "size": 4194304,
+  "inputHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "contentHash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "renderedAt": "2026-12-09T00:00:00.000Z"
+}

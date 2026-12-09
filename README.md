@@ -90,6 +90,11 @@ the picture is estimated from the measured CRF curve. If the total does not fit,
 stops in one second and says how much it needs and where. Tight memory lowers `--concurrency`
 instead of failing. `--skip-preflight` prints the problems and goes on.
 
+**Tests.** `npm test` runs `node --test` over `tests/`: the rules that decide whether a
+part is reused (`checkPartInfo`, `verifyPartFile`) and the b-roll plan check
+(`validateBrollPlan`), with sidecars and plans from `tests/fixtures/`. No render and no
+browser: the "video" is a few bytes of text and ffprobe is replaced by a stub.
+
 **Quality by default.** The video is encoded at constant quality, `--crf=18`: the encoder
 spends bits only where the picture needs them. The old fixed 45 Mbps made a 6.2 GB master
 for a 19-minute 16:9 edit, and the social export re-encodes it at 14 Mbps anyway.
@@ -209,6 +214,7 @@ scripts/
   qc-render.mjs           # post-render QC: streams, resolution, frames, duration, loudness
   render-parts.mjs        # part sidecars: input hash, content hash, ffprobe verification
   qc-render-cli.mjs       # CLI to audit any rendered file
+tests/                    # node --test: part reuse rules and b-roll plan check
 src/
   TalkingHeadEdit.tsx     # main composition (footage + b-roll layer + captions + SFX)
   BrollLayer.tsx          # template catalog implementation

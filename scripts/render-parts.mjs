@@ -116,7 +116,7 @@ export function checkPartInfo(info, { frames, durationSeconds, width, height }) 
     problems.push(`${info.frames ?? '?'} frame invece di ${frames}`);
   }
   // A frame or two of slack: AAC padding and container rounding.
-  if (!(Math.abs((info.durationSeconds ?? 0) - durationSeconds) <= 0.25)) {
+  if (durationSeconds && !(Math.abs((info.durationSeconds ?? 0) - durationSeconds) <= 0.25)) {
     problems.push(`durata ${info.durationSeconds ?? '?'} s invece di ${durationSeconds.toFixed(2)} s`);
   }
   return problems;
@@ -125,9 +125,11 @@ export function checkPartInfo(info, { frames, durationSeconds, width, height }) 
 /**
  * Decide if an existing part can be reused. It must have a sidecar from a finished
  * render, still match the inputs of this run, and still read as the same video.
+ * `readInfo` defaults to readVideoInfo (ffprobe) and is injectable, so the rules can be
+ * tested without a video file.
  * Returns { ok, reason, info }.
  */
-export async function verifyPartFile(partPath, { inputHash, frames, durationSeconds, width, height }) {
+export async function verifyPartFile(partPath, { inputHash, frames, durationSeconds, width, height, readInfo = readVideoInfo }) {
   if (!existsSync(partPath)) return { ok: false, reason: 'file non trovato' };
   const size = statSync(partPath).size;
   if (size === 0) return { ok: false, reason: 'file vuoto' };
@@ -143,7 +145,7 @@ export async function verifyPartFile(partPath, { inputHash, frames, durationSeco
 
   let info;
   try {
-    info = readVideoInfo(partPath);
+    info = readInfo(partPath);
   } catch (error) {
     return { ok: false, reason: `ffprobe non riesce a leggerla (${error.message})` };
   }
