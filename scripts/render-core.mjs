@@ -16,13 +16,14 @@
 //  - --frames is validated instead of silently becoming NaN.
 
 import { existsSync, statSync, writeFileSync } from 'fs';
-import { mkdir, readFile, rename, copyFile, link, rm } from 'fs/promises';
+import { mkdir, readFile, rename, copyFile, link, rm, statfs } from 'fs/promises';
 import { spawnSync } from 'child_process';
+import os from 'os';
 import path from 'path';
 import { bundle } from '@remotion/bundler';
 import { getCompositions, renderMedia } from '@remotion/renderer';
 import { argValue, hasFlag, formatBytes, fmtDuration } from './cli-utils.mjs';
-import { qcRender, formatQcReport, verifyAudioSeams, readVideoInfo, resolveFfmpeg } from './qc-render.mjs';
+import { qcRender, formatQcReport, verifyAudioSeams, readVideoInfo, resolveFfmpeg, resolveFfprobe } from './qc-render.mjs';
 import {
   SIDECAR_VERSION,
   checkPartInfo,
@@ -200,6 +201,42 @@ export function validateBrollPlan(plan, publicDir) {
   return { errors, warnings };
 }
 
+/** Bits per second from "45M", "9000k" or "8000000"; null when unreadable. */
+function parseBitrate(raw) {
+  const match = String(raw ?? '').trim().match(/^([\d.]+)\s*([km]?)$/i);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const scale = /^m$/i.test(match[2]) ? 1e6 : /^k$/i.test(match[2]) ? 1e3 : 1;
+  return value * scale;
+}
+
+/**
+ * Rough size of the finished picture. CRF 18 measured 8.8 Mbps on this project
+ * (1920×1080, 30 fps, b-roll and captions); every +6 CRF halves the rate and the
+ * rate follows the pixel count. The estimate only decides whether a render can
+ * start, so being a little pessimistic is fine.
+ */
+function estimateVideoBytes({ seconds, width, height, crf, videoBitrate, brollOnly }) {
+  const pixels = width * height;
+  if (brollOnly) return (330e6 / 8) * seconds * (pixels / (1920 * 1080)); // ProRes 4444
+  const fixed = parseBitrate(videoBitrate);
+  if (fixed) return (fixed / 8) * seconds;
+  const mbps = 8.8 * 2 ** ((18 - crf) / 6) * (pixels / (1920 * 1080));
+  return (mbps * 1e6 / 8) * seconds;
+}
+
+/** Free bytes on the file system that holds `dir`, or null when unreadable. */
+async function freeBytesAt(dir) {
+  try {
+    const stats = await statfs(dir);
+    const free = Number(stats.bavail) * Number(stats.bsize);
+    return Number.isFinite(free) ? free : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseFrameRangeArg(raw) {
   if (!raw) return null;
   const match = String(raw).match(/^(\d+)(?:-(\d+))?$/);
@@ -237,6 +274,83 @@ function muxContinuousAudio(videoPath, audioPath, outPath, seconds) {
   }
 }
 
+/**
+ * Checks before the bundle: the tools the render calls, the memory the browser tabs
+ * need, and the space the files will take. A render that cannot finish says so in one
+ * second, not after an hour. --skip-preflight reports the problems and goes on.
+ *
+ * Peak space, with --chunks: the parts, the joined picture and the muxed copy all
+ * exist at the same moment, plus the whole audio track as wav.
+ * Returns the concurrency to use (lowered when memory is tight).
+ */
+async function preflight({ outDir, partsCount, audioOnly, brollOnly, seconds, width, height, crf, videoBitrate, concurrency }) {
+  const problems = [];
+  const notes = [];
+
+  // --- tools ---------------------------------------------------------------
+  if (spawnSync(resolveFfmpeg(), ['-version'], { stdio: 'ignore', timeout: 20000 }).status !== 0) {
+    problems.push('ffmpeg non trovato: serve per unire le parti e la traccia audio (installa FFmpeg sul PATH, oppure `npm i`)');
+  }
+  if (!resolveFfprobe()) {
+    notes.push('ffprobe non trovato: i controlli finali saranno ridotti (durata e risoluzione da ffmpeg -i)');
+  }
+
+  // --- memory --------------------------------------------------------------
+  // One browser tab per render slot, about 0.7 GB each at 1080p.
+  const totalGb = os.totalmem() / 1024 ** 3;
+  const freeGb = os.freemem() / 1024 ** 3;
+  const perTabGb = 0.7;
+  const baseGb = 1.2;
+  let effectiveConcurrency = concurrency;
+  if (freeGb < baseGb + concurrency * perTabGb) {
+    effectiveConcurrency = Math.max(1, Math.min(concurrency, Math.floor((freeGb - baseGb) / perTabGb)));
+    notes.push(`memoria: ${freeGb.toFixed(1)} GB liberi su ${totalGb.toFixed(1)} GB, concurrency ${concurrency} → ${effectiveConcurrency}`);
+  }
+  if (freeGb < 1) {
+    problems.push(`memoria: ${freeGb.toFixed(1)} GB liberi su ${totalGb.toFixed(1)} GB. Chiudi le altre applicazioni.`);
+  }
+
+  // --- space ---------------------------------------------------------------
+  const videoBytes = estimateVideoBytes({ seconds, width, height, crf, videoBitrate, brollOnly });
+  const audioBytes = audioOnly ? 48000 * 2 * 2 * seconds : 0; // 48 kHz, stereo, 16 bit
+  const partsBytes = partsCount > 1 ? videoBytes : 0;
+  const muxBytes = audioOnly ? videoBytes + audioBytes : 0;
+  const reserveBytes = 300 * 1024 ** 2;
+  const needed = videoBytes + partsBytes + muxBytes + audioBytes + reserveBytes;
+  const free = await freeBytesAt(outDir);
+  const detail = [
+    `video ~${formatBytes(videoBytes)}`,
+    partsBytes ? `${partsCount} parti ~${formatBytes(partsBytes)}` : null,
+    muxBytes ? `audio ${formatBytes(audioBytes)} e copia unita ~${formatBytes(muxBytes)}` : null,
+    `margine ${formatBytes(reserveBytes)}`,
+  ].filter(Boolean).join(' + ');
+
+  if (free === null) {
+    notes.push(`spazio: spazio libero di ${outDir} non leggibile, controllo saltato`);
+  } else if (free < needed) {
+    problems.push(
+      `spazio: servono ~${formatBytes(needed)} (${detail}), liberi ${formatBytes(free)} in ${outDir}. ` +
+        'Libera spazio, scegli un altro disco con --output, o passa --skip-preflight.',
+    );
+  } else {
+    notes.push(`spazio: ~${formatBytes(needed)} necessari (${detail}), ${formatBytes(free)} liberi`);
+  }
+
+  const skipped = hasFlag('skip-preflight');
+  if (!problems.length) {
+    for (const note of notes) console.log(`  preflight: ${note}`);
+    return effectiveConcurrency;
+  }
+  console.error(`\nPreflight ${skipped ? 'con problemi (ignorati: --skip-preflight)' : 'non superato'}:`);
+  for (const problem of problems) console.error(`  - ${problem}`);
+  for (const note of notes) console.error(`  nota: ${note}`);
+  if (!skipped) {
+    console.error('Il render non è iniziato: nessun tempo perso.');
+    process.exit(1);
+  }
+  return effectiveConcurrency;
+}
+
 function concatChunks(chunks, outPath, workDir) {
   const ffmpeg = resolveFfmpeg();
   const listPath = path.join(workDir, 'concat.txt');
@@ -262,7 +376,8 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     console.error('      [--broll=plan.json | --no-broll] [--broll-only] [--frames=200-260]');
     console.error('      [--chunks=4] [--resume] [--keep-chunks] [--concurrency=8]');
     console.error('      [--crf=18 (default) | --video-bitrate=45M] [--skip-plan-check]');
-    console.error('      [--skip-qc] [--strict-qc] [--skip-loudness] [--skip-seam-check]');
+    console.error('      [--skip-preflight] [--skip-qc] [--strict-qc] [--skip-loudness]');
+    console.error('      [--skip-seam-check]');
     console.error('      [--lufs-target=-14] [--lufs-tolerance=1.5]');
     process.exit(1);
   }
@@ -370,24 +485,20 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     process.exit(1);
   }
 
+  // Output path, frame count and encode mode follow from the props, so they are known
+  // before the bundle. The preflight needs them: a render that cannot fit on the disk
+  // must stop in one second, not after the bundle.
   const compositionId = horizontal ? 'TalkingHeadEditHorizontal' : 'TalkingHeadEdit';
-  console.log(`Bundle + composizioni (${compositionId})…`);
-  const serveUrl = await bundle({ entryPoint: path.join(rootDir, 'src', 'index.ts') });
-  const compositions = await getCompositions(serveUrl, { inputProps });
-  const composition = compositions.find((item) => item.id === compositionId);
-  if (!composition) {
-    console.error(`Composition ${compositionId} non trovata`);
-    process.exit(1);
-  }
+  const width = horizontal ? 1920 : 1080;
+  const height = horizontal ? 1080 : 1920;
 
   const outputArg = argValue('output');
   const defaultName = brollOnly ? `${slug}-broll.mov` : horizontal ? `${slug}-horizontal.mp4` : `${slug}.mp4`;
   const outPath = outputArg ? path.resolve(rootDir, outputArg) : path.join(rootDir, 'renders', 'talking-head', defaultName);
   await mkdir(path.dirname(outPath), { recursive: true });
 
-  const totalFrames = composition.durationInFrames;
-  const concurrencyRaw = argValue('concurrency', '8');
-  const concurrency = Math.max(1, Math.min(16, Number(concurrencyRaw) || 8));
+  // Same count as calculateMetadata() in src/Root.tsx.
+  const totalFrames = Math.max(1, Math.round(durationSeconds * FPS));
   // Quality mode. Constant quality (CRF) is the default: the encoder spends bits
   // where the picture needs them, so a 19-minute master does not become 6 GB just to
   // be re-encoded at 14 Mbps by the social export. --video-bitrate is opt-in for a
@@ -441,16 +552,45 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     cursor += size;
   }
 
-  console.log(`Render ${composition.id} → ${outPath}`);
-  console.log(`  ${totalFrames} frame (${fmtDuration(totalFrames / FPS)}) · ${ranges.length} parte(i) · concurrency ${concurrency} · ${encodeLabel}`);
-
   const multiPart = ranges.length > 1;
   // With parts, the audio is rendered once for the whole range and added after the
   // concat. Per-part AAC tracks cannot be joined without a shift: every part carries
   // encoder priming (about 0.1 s), so each join moves the picture and the sound drifts.
   const audioOnly = multiPart && !brollOnly;
   const chunkDir = path.join(path.dirname(outPath), `.chunks-${slug}-${path.basename(outPath, path.extname(outPath))}`);
+
+  const concurrency = await preflight({
+    outDir: path.dirname(outPath),
+    partsCount: ranges.length,
+    audioOnly,
+    brollOnly,
+    seconds: rangeFrames / FPS,
+    width,
+    height,
+    crf,
+    videoBitrate,
+    concurrency: Math.max(1, Math.min(16, Number(argValue('concurrency', '8')) || 8)),
+  });
   if (multiPart) await mkdir(chunkDir, { recursive: true });
+
+  console.log(`Render ${compositionId} → ${outPath}`);
+  console.log(`  ${totalFrames} frame (${fmtDuration(totalFrames / FPS)}) · ${ranges.length} parte(i) · concurrency ${concurrency} · ${encodeLabel}`);
+
+  console.log(`Bundle + composizioni (${compositionId})…`);
+  const serveUrl = await bundle({ entryPoint: path.join(rootDir, 'src', 'index.ts') });
+  const compositions = await getCompositions(serveUrl, { inputProps });
+  const composition = compositions.find((item) => item.id === compositionId);
+  if (!composition) {
+    console.error(`Composition ${compositionId} non trovata`);
+    process.exit(1);
+  }
+  if (composition.durationInFrames !== totalFrames || composition.width !== width || composition.height !== height) {
+    console.error(
+      `La composizione non corrisponde: ${composition.width}×${composition.height} e ${composition.durationInFrames} frame, ` +
+        `attesi ${width}×${height} e ${totalFrames} frame.`,
+    );
+    process.exit(1);
+  }
 
   // Each good part writes a sidecar with its input hash and content hash; --resume
   // reads it and checks the file with ffprobe before reusing it. Parts from an older
