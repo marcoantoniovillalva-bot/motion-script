@@ -20,6 +20,9 @@ public/captions/
 # Props generate dall'AI (specifiche per ogni utente)
 props/
 
+# Cache dei direttori IA (riproducibili dagli input: <output>.llm-cache.json)
+*.llm-cache.json
+
 # Build artifacts
 dist/
 .remotion/

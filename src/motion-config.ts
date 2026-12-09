@@ -36,8 +36,8 @@ export const motionConfig = {
     } as Record<string, string>,
   },
   ai: {
-    model:   'anthropic/claude-sonnet-4-5',
-    baseURL: 'https://openrouter.ai/api/v1',
+    model:   'huihui_ai/qwen3-coder-abliterated:30b',
+    baseURL: 'http://localhost:11434/v1',
   },
   timing: {
     fps:              30,
