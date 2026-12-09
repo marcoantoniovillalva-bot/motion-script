@@ -179,7 +179,7 @@ node render-edit.mjs --slug=myvideo --frames=0-400 --output=raw-edits/myvideo/pr
 node scripts/export-social.mjs --input=renders/talking-head/myvideo.mp4
 ```
 
-Upload the resulting `*-social.mp4` (bitrate tuned to survive platform re-encoding, loudness normalized to −14 LUFS). Keep the master (CRF 18 by default) as archive.
+Upload the resulting `*-social.mp4` (bitrate tuned to survive platform re-encoding, loudness normalized to −14 LUFS). The export runs the same QC as a render and exits 1 if the file is not fit to publish (`--skip-qc` to pass, `--strict-qc` to fail on a loudness warning). Keep the master (CRF 18 by default) as archive.
 
 ### 4. Motion-graphics video from a text script
 
