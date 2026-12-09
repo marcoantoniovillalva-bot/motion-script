@@ -44,14 +44,17 @@ export const TalkingHeadEdit: React.FC<TalkingHeadEditProps> = ({
   // the bottom edge (chinY can reach 0.99 on a bad frame). The b-roll panel lives in the
   // upper right, so a stable lower-third baseline is all we need.
   const captionY = horizontal ? Math.min(Math.max(trackedCaptionY, 0.68), 0.88) : trackedCaptionY;
-  // Music bed: gentle 2.5s fade-in and 5s fade-out so it never cuts abruptly.
+  // Music bed: 2.5 s fade-in and 5 s fade-out so it never cuts abruptly. Two ramps
+  // multiplied together stay correct on a very short render, where a single ramp
+  // with four fixed points would go out of order.
   const musicVolume = music
-    ? interpolate(
-        frame,
-        [0, 75, durationInFrames - 150, durationInFrames],
-        [0, music.volume ?? 0.28, music.volume ?? 0.28, 0],
-        { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-      )
+    ? Math.min(
+        interpolate(frame, [0, 75], [0, 1], { extrapolateRight: 'clamp' }),
+        interpolate(frame, [durationInFrames - 150, durationInFrames], [1, 0], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        }),
+      ) * (music.volume ?? 0.28)
     : 0;
 
   return (
