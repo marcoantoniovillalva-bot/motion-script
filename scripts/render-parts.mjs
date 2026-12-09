@@ -18,7 +18,10 @@ import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } f
 import path from 'path';
 import { readVideoInfo } from './qc-render.mjs';
 
-export const SIDECAR_VERSION = 2;
+// 3: b-roll files are hashed by content only (no size in the hash) and the sidecar
+// carries just the fields --resume reads. Sidecars from 2 re-render once with a clear
+// message instead of "inputs changed".
+export const SIDECAR_VERSION = 3;
 
 export async function sha256File(file) {
   return new Promise((resolve, reject) => {
@@ -66,19 +69,7 @@ export function createAssetHasher(publicDir) {
   const cache = new Map();
   const hashOne = (rel) => {
     const file = path.resolve(publicDir, rel);
-    if (!cache.has(file)) {
-      cache.set(
-        file,
-        (async () => {
-          try {
-            const size = statSync(file).size;
-            return { rel, size, sha256: await sha256File(file) };
-          } catch {
-            return { rel, missing: true };
-          }
-        })(),
-      );
-    }
+    if (!cache.has(file)) cache.set(file, hashFileOrMissing(file).then((hash) => ({ rel, ...hash })));
     return cache.get(file);
   };
   return async function hashAssetFiles(asset) {
@@ -113,6 +104,25 @@ export function writePartSidecar(partPath, sidecar) {
 }
 
 /**
+ * Differences between a finished part and what this run expects. One tolerance for
+ * the post-render check and for --resume, so both accept exactly the same files.
+ */
+export function checkPartInfo(info, { frames, durationSeconds, width, height }) {
+  const problems = [];
+  if (!info.video) return ['nessuna traccia video'];
+  if (width && info.width !== width) problems.push(`larghezza ${info.width ?? '?'} invece di ${width}`);
+  if (height && info.height !== height) problems.push(`altezza ${info.height ?? '?'} invece di ${height}`);
+  if (frames && (info.frames === null || Math.abs(info.frames - frames) > 1)) {
+    problems.push(`${info.frames ?? '?'} frame invece di ${frames}`);
+  }
+  // A frame or two of slack: AAC padding and container rounding.
+  if (!(Math.abs((info.durationSeconds ?? 0) - durationSeconds) <= 0.25)) {
+    problems.push(`durata ${info.durationSeconds ?? '?'} s invece di ${durationSeconds.toFixed(2)} s`);
+  }
+  return problems;
+}
+
+/**
  * Decide if an existing part can be reused. It must have a sidecar from a finished
  * render, still match the inputs of this run, and still read as the same video.
  * Returns { ok, reason, info }.
@@ -127,9 +137,8 @@ export async function verifyPartFile(partPath, { inputHash, frames, durationSeco
   if (sidecar.version !== SIDECAR_VERSION) return { ok: false, reason: 'sidecar di una versione precedente' };
   if (sidecar.inputHash !== inputHash) return { ok: false, reason: 'gli input di questa parte sono cambiati' };
   if (sidecar.size !== size) return { ok: false, reason: `dimensione ${size} byte, il sidecar dice ${sidecar.size}` };
-  if (sidecar.contentHash) {
-    const digest = await sha256File(partPath);
-    if (digest !== sidecar.contentHash) return { ok: false, reason: 'il contenuto del file non è quello descritto dal sidecar' };
+  if (sidecar.contentHash !== (await sha256File(partPath))) {
+    return { ok: false, reason: 'il contenuto del file non è quello descritto dal sidecar' };
   }
 
   let info;
@@ -138,15 +147,7 @@ export async function verifyPartFile(partPath, { inputHash, frames, durationSeco
   } catch (error) {
     return { ok: false, reason: `ffprobe non riesce a leggerla (${error.message})` };
   }
-  const tolerance = Math.max(0.05, 1 / 30);
-  if (!info.video) return { ok: false, reason: 'nessuna traccia video' };
-  if (width && info.width !== width) return { ok: false, reason: `larghezza ${info.width}, attesa ${width}` };
-  if (height && info.height !== height) return { ok: false, reason: `altezza ${info.height}, attesa ${height}` };
-  if (frames && (info.frames === null || Math.abs(info.frames - frames) > 1)) {
-    return { ok: false, reason: `${info.frames ?? '?'} frame, attesi ${frames}` };
-  }
-  if (Math.abs((info.durationSeconds ?? 0) - durationSeconds) > tolerance) {
-    return { ok: false, reason: `durata ${info.durationSeconds ?? '?'} s, attesa ${durationSeconds.toFixed(3)} s` };
-  }
+  const problems = checkPartInfo(info, { frames, durationSeconds, width, height });
+  if (problems.length) return { ok: false, reason: problems.join('; ') };
   return { ok: true, info };
 }

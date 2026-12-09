@@ -17,14 +17,18 @@ import { formatBytes, fmtDuration } from './cli-utils.mjs';
 
 const FPS = 30;
 
-function resolveFfmpeg() {
-  if (ffmpegStatic && existsSync(ffmpegStatic)) return ffmpegStatic;
-  return 'ffmpeg';
+let ffmpegCache;
+export function resolveFfmpeg() {
+  if (!ffmpegCache) ffmpegCache = ffmpegStatic && existsSync(ffmpegStatic) ? ffmpegStatic : 'ffmpeg';
+  return ffmpegCache;
 }
 
 // ffprobe is the right tool for this. It ships with ffmpeg, but `ffmpeg-static`
 // does not include it, so try an explicit path, then PATH, then next to ffmpeg.
+let ffprobeCache;
 export function resolveFfprobe() {
+  if (ffprobeCache !== undefined) return ffprobeCache;
+  ffprobeCache = null;
   const candidates = [];
   if (process.env.FFPROBE_PATH) candidates.push(process.env.FFPROBE_PATH);
   candidates.push('ffprobe');
@@ -32,12 +36,14 @@ export function resolveFfprobe() {
     const sibling = ffmpegStatic.replace(/ffmpeg(\.exe)?$/i, (_, ext = '') => `ffprobe${ext}`);
     if (sibling !== ffmpegStatic) candidates.push(sibling);
   }
-  candidates.push('ffprobe');
   for (const candidate of candidates) {
     const probe = spawnSync(candidate, ['-version'], { encoding: 'utf-8', timeout: 20000 });
-    if (probe.status === 0 && /ffprobe version/i.test(probe.stdout || '')) return candidate;
+    if (probe.status === 0 && /ffprobe version/i.test(probe.stdout || '')) {
+      ffprobeCache = candidate;
+      break;
+    }
   }
-  return null;
+  return ffprobeCache;
 }
 
 function probe(file, extraArgs = []) {
@@ -102,7 +108,7 @@ function parseRate(rate) {
 function frameCountFromProbe(data, file) {
   const video = (data.streams || []).find((stream) => stream.codec_type === 'video');
   if (!video) return null;
-  const declared = Number(video.nb_frames ?? data._nbReadPackets);
+  const declared = Number(video.nb_frames);
   if (Number.isFinite(declared) && declared > 0) return Math.round(declared);
   // Some containers do not store a frame count; count packets (fast, no decode).
   try {
@@ -137,6 +143,7 @@ export function readVideoInfo(file) {
     frames: video ? frameCountFromProbe(data, file) : null,
     durationSeconds: Number.isFinite(duration) ? Number(duration.toFixed(3)) : null,
     size: Number(data.format?.size) || null,
+    bitrate: Number(data.format?.bit_rate) || null,
   };
 }
 
@@ -215,32 +222,29 @@ export function qcRender({
     return done();
   }
 
-  let data;
+  let probed;
   try {
-    data = probe(file) ?? probeWithFfmpeg(file);
+    probed = readVideoInfo(file);
   } catch (error) {
     add('file', 'fail', error.message);
     return done();
   }
-  if (data._noFfprobe) warnings.push('ffprobe non trovato: controlli ridotti (durata e risoluzione da ffmpeg)');
+  if (probed.noFfprobe) warnings.push('ffprobe non trovato: controlli ridotti (durata e risoluzione da ffmpeg)');
 
-  const streams = data.streams || [];
-  const video = streams.find((stream) => stream.codec_type === 'video');
-  const audio = streams.find((stream) => stream.codec_type === 'audio');
-  const fps = video ? parseRate(video.avg_frame_rate) || FPS : FPS;
-  const duration = Number(data.format?.duration ?? video?.duration);
-  const frames = video ? frameCountFromProbe(data, file) : null;
-
-  info.width = video?.width;
-  info.height = video?.height;
-  info.fps = Number(fps.toFixed(3));
-  info.frames = frames;
-  info.durationSeconds = Number.isFinite(duration) ? Number(duration.toFixed(3)) : null;
-  info.videoCodec = video?.codec_name;
-  info.audioCodec = audio?.codec_name;
-  info.sampleRate = audio?.sample_rate ? Number(audio.sample_rate) : null;
-  info.channels = audio?.channels ?? null;
-  info.bitrate = Number(data.format?.bit_rate) || null;
+  const { video, audio, fps, frames } = probed;
+  const duration = probed.durationSeconds;
+  Object.assign(info, {
+    width: probed.width,
+    height: probed.height,
+    fps: probed.fps,
+    frames: probed.frames,
+    durationSeconds: probed.durationSeconds,
+    videoCodec: video?.codec_name,
+    audioCodec: audio?.codec_name,
+    sampleRate: audio?.sample_rate ? Number(audio.sample_rate) : null,
+    channels: audio?.channels ?? null,
+    bitrate: probed.bitrate,
+  });
 
   // --- video track ---------------------------------------------------------
   if (!video) {
@@ -292,8 +296,6 @@ export function qcRender({
   } else {
     const rate = Number(audio.sample_rate) || null;
     const channels = audio.channels ?? null;
-    info.sampleRate = rate;
-    info.channels = channels;
     add(
       'audio',
       'pass',
@@ -304,7 +306,7 @@ export function qcRender({
   }
 
   // --- audio and video must cover the same time -------------------------------
-  const videoDuration = Number(video?.duration) || Number(data.format?.duration) || null;
+  const videoDuration = Number(video?.duration) || duration || null;
   const audioDuration = Number(audio?.duration) || null;
   info.audioDurationSeconds = audioDuration ? Number(audioDuration.toFixed(3)) : null;
   if (audio && videoDuration && audioDuration) {
@@ -319,7 +321,7 @@ export function qcRender({
   // --- loudness ------------------------------------------------------------
   if (skipLoudness) {
     add('loudness', 'warn', 'misura saltata (--skip-loudness)');
-  } else if (!audio || video?.nb_frames === 0) {
+  } else if (!audio || frames === 0) {
     add('loudness', 'warn', 'nessuna traccia audio da misurare');
   } else if (Number.isFinite(duration) && duration < 5) {
     // Integrated loudness needs a few seconds of audio: on a 6-frame spot check
@@ -356,10 +358,9 @@ export function qcRender({
 /**
  * Look for holes in the audio timeline at the joins of a chunked render.
  *
- * Every part carries its own AAC track; if the parts are not trimmed to the exact
- * frame boundary, the joined file has a silence gap (and audio slowly drifts
- * behind the video). This reads the audio packets around each join and reports the
- * largest gap compared with the normal packet spacing (about 21 ms for AAC 48 kHz).
+ * The audio is now one track for the whole timeline, so a join must not show a gap.
+ * This reads the audio packets around each join and reports the largest gap compared
+ * with the normal packet spacing (about 21 ms for AAC 48 kHz).
  *
  * Returns { ok, seams: [{ time, maxGapMs, packets }], errors, warnings }.
  */

@@ -9,7 +9,8 @@
 import { readFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { argValue, hasFlag, validateBrollPlan } from './render-core.mjs';
+import { argValue, hasFlag } from './cli-utils.mjs';
+import { validateBrollPlan } from './render-core.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');

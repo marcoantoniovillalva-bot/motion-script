@@ -19,13 +19,13 @@ import { existsSync, statSync, writeFileSync } from 'fs';
 import { mkdir, readFile, rename, copyFile, link, rm } from 'fs/promises';
 import { spawnSync } from 'child_process';
 import path from 'path';
-import ffmpegStatic from 'ffmpeg-static';
 import { bundle } from '@remotion/bundler';
 import { getCompositions, renderMedia } from '@remotion/renderer';
 import { argValue, hasFlag, formatBytes, fmtDuration } from './cli-utils.mjs';
-import { qcRender, formatQcReport, verifyAudioSeams, readVideoInfo } from './qc-render.mjs';
+import { qcRender, formatQcReport, verifyAudioSeams, readVideoInfo, resolveFfmpeg } from './qc-render.mjs';
 import {
   SIDECAR_VERSION,
+  checkPartInfo,
   createAssetHasher,
   hashFileOrMissing,
   hashData,
@@ -37,9 +37,7 @@ import {
   writePartSidecar,
 } from './render-parts.mjs';
 
-export { argValue, hasFlag, formatBytes };
-
-export const FPS = 30;
+const FPS = 30;
 
 const TEMPLATES = new Set(['card', 'split', 'pip', 'takeover', 'bubbles']);
 
@@ -212,11 +210,6 @@ function parseFrameRangeArg(raw) {
   const to = match[2] != null ? Number(match[2]) : from;
   if (to < from) throw new Error(`--frames: end (${to}) is before start (${from})`);
   return [from, to];
-}
-
-function resolveFfmpeg() {
-  if (ffmpegStatic && existsSync(ffmpegStatic)) return ffmpegStatic;
-  return 'ffmpeg';
 }
 
 // Put one audio track (rendered once for the whole timeline) on a video file.
@@ -483,12 +476,12 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     ? { src: musicSrc, volume: musicVolume, file: await hashFileOrMissing(path.join(publicDir, musicSrc)) }
     : null;
 
+  // Same container as the final file: ProRes (.mov) does not survive in an .mp4.
+  const extension = path.extname(outPath) || '.mp4';
   const rendered = [];
   const startedAll = Date.now();
   for (let i = 0; i < ranges.length; i += 1) {
     const [from, to] = ranges[i];
-    // Same container as the final file: ProRes (.mov) does not survive in an .mp4.
-    const extension = path.extname(outPath) || '.mp4';
     const partPath = multiPart ? path.join(chunkDir, `part-${String(i + 1).padStart(2, '0')}${extension}`) : outPath;
     const partFrames = to - from + 1;
 
@@ -574,29 +567,22 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
       } catch (error) {
         throw new Error(`La parte ${i + 1} non è leggibile: ${error.message}`);
       }
-      const problems = [];
-      if (info.width !== composition.width || info.height !== composition.height) {
-        problems.push(`risoluzione ${info.width}×${info.height} invece di ${composition.width}×${composition.height}`);
-      }
-      if (info.frames === null || Math.abs(info.frames - partFrames) > 1) {
-        problems.push(`${info.frames ?? '?'} frame invece di ${partFrames}`);
-      }
-      if (Math.abs((info.durationSeconds ?? 0) - partFrames / FPS) > Math.max(0.25, 1 / FPS)) {
-        problems.push(`durata ${info.durationSeconds ?? '?'} s invece di ${(partFrames / FPS).toFixed(2)} s`);
-      }
+      const problems = checkPartInfo(info, {
+        frames: partFrames,
+        durationSeconds: partFrames / FPS,
+        width: composition.width,
+        height: composition.height,
+      });
       if (problems.length) {
         throw new Error(`La parte ${i + 1} non è valida: ${problems.join('; ')}. Mi fermo prima di unire file sbagliati.`);
       }
       writePartSidecar(partPath, {
         version: SIDECAR_VERSION,
-        part: i + 1,
         range: [from, to],
         frames: partFrames,
         durationSeconds: Number((partFrames / FPS).toFixed(3)),
         width: composition.width,
         height: composition.height,
-        codec: encodeSettings.codec,
-        quality: encodeLabel,
         size: statSync(partPath).size,
         inputHash,
         contentHash: await sha256File(partPath),
