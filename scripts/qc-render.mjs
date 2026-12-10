@@ -13,7 +13,7 @@
 import { existsSync, statSync } from 'fs';
 import { spawnSync } from 'child_process';
 import ffmpegStatic from 'ffmpeg-static';
-import { formatBytes, fmtDuration } from './cli-utils.mjs';
+import { argValue, formatBytes, fmtDuration } from './cli-utils.mjs';
 
 const FPS = 30;
 
@@ -432,6 +432,22 @@ export function verifyAudioSeams(file, boundaries, { warnMs = 5, failMs = 15 } =
 const MARK = { pass: '[ok]  ', warn: '[warn]', fail: '[FAIL]' };
 
 /** Human-readable QC block for the console. */
+/**
+ * Loudness target and tolerance from --lufs-target and --lufs-tolerance. The render and
+ * the social export read them the same way, and a bad number stops both here.
+ */
+export function lufsOptions() {
+  const targetRaw = argValue('lufs-target', '-14');
+  const toleranceRaw = argValue('lufs-tolerance', '1.5');
+  const lufsTarget = Number(targetRaw);
+  const lufsTolerance = Number(toleranceRaw);
+  if (!Number.isFinite(lufsTarget) || !Number.isFinite(lufsTolerance) || lufsTolerance < 0) {
+    console.error(`--lufs-target e --lufs-tolerance devono essere numeri (ricevuto "${targetRaw}"/"${toleranceRaw}")`);
+    process.exit(1);
+  }
+  return { lufsTarget, lufsTolerance };
+}
+
 export function formatQcReport(result) {
   const { checks, info } = result;
   const lines = [];

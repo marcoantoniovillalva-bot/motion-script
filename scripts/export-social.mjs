@@ -17,18 +17,20 @@ import { execFileSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { argValue, hasFlag } from './cli-utils.mjs';
-import { formatQcReport, qcRender, resolveFfmpeg } from './qc-render.mjs';
+import { formatQcReport, lufsOptions, qcRender, resolveFfmpeg } from './qc-render.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
 const input = argValue('input');
-const inputPath = input ? path.resolve(rootDir, input) : null;
-if (!inputPath || !existsSync(inputPath)) {
+if (!input || !existsSync(path.resolve(rootDir, input))) {
   console.error('Uso: node scripts/export-social.mjs --input=renders/talking-head/<slug>.mp4 [--output=...]');
   process.exit(1);
 }
+const inputPath = path.resolve(rootDir, input);
 const outputPath = path.resolve(rootDir, argValue('output', input.replace(/\.mp4$/, '-social.mp4')));
+// A bad loudness number stops the run before the encode, not after it.
+const lufs = hasFlag('skip-qc') ? null : lufsOptions();
 
 const args = [
   '-y', '-v', 'warning',
@@ -52,23 +54,9 @@ const args = [
 console.log(`Export social: ${input} -> ${path.relative(rootDir, outputPath)}`);
 execFileSync(resolveFfmpeg(), args, { stdio: 'inherit' });
 
-if (!hasFlag('skip-qc')) {
-  const lufsTargetRaw = argValue('lufs-target', '-14');
-  const lufsToleranceRaw = argValue('lufs-tolerance', '1.5');
-  const lufsTarget = Number(lufsTargetRaw);
-  const lufsTolerance = Number(lufsToleranceRaw);
-  if (!Number.isFinite(lufsTarget) || !Number.isFinite(lufsTolerance) || lufsTolerance < 0) {
-    console.error(`--lufs-target e --lufs-tolerance devono essere numeri (ricevuto "${lufsTargetRaw}"/"${lufsToleranceRaw}")`);
-    process.exit(1);
-  }
+if (lufs) {
   console.log('\nControllo qualità del file social (ffprobe + loudness)…');
-  const qc = qcRender({
-    file: outputPath,
-    requireAudio: true,
-    lufsTarget,
-    lufsTolerance,
-    strict: hasFlag('strict-qc'),
-  });
+  const qc = qcRender({ file: outputPath, requireAudio: true, ...lufs, strict: hasFlag('strict-qc') });
   console.log(formatQcReport(qc));
   if (!qc.ok) {
     console.error(`\nIl file social non è da caricare (${qc.errors.length} problemi): ${outputPath}`);

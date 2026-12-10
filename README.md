@@ -97,7 +97,7 @@ before each retry. Two retries by default; `--render-retries=0` turns this off a
 
 **Tests.** `npm test` runs `node --test` over `tests/`: the rules that decide whether a
 part is reused (`checkPartInfo`, `verifyPartFile`) and the b-roll plan check
-(`validateBrollPlan`), with sidecars and plans from `tests/fixtures/`. No render and no
+(`validateBrollPlan`), with a plan from `tests/fixtures/`. No render and no
 browser: the "video" is a few bytes of text and ffprobe is replaced by a stub.
 
 **Quality by default.** The video is encoded at constant quality, `--crf=18`: the encoder

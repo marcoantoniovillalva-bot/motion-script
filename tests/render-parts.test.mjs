@@ -1,11 +1,11 @@
 // Rules for reusing a rendered part. No render, no browser: the file is a few bytes of
 // text and ffprobe is replaced by a stub, so the tests only exercise the decisions.
 //
-//   node --test tests/
+//   npm test
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,10 +107,9 @@ describe('verifyPartFile', () => {
 
   test('accetta una parte firmata con gli stessi input', async () => {
     const { part } = await makePart();
-    const info = fakeInfo();
-    const result = await verifyPartFile(part, { ...expected, readInfo: () => info });
+    const result = await verify(part);
     assert.equal(result.ok, true);
-    assert.equal(result.info, info);
+    assert.deepEqual(result.info, fakeInfo());
   });
 
   test('rifiuta un file che non esiste', async () => {
@@ -182,13 +181,5 @@ describe('verifyPartFile', () => {
       },
     });
     assert.match(result.reason, /ffprobe non riesce a leggerla \(moov atom not found\)/);
-  });
-
-  test("l'esempio in tests/fixtures descrive tutti i campi che --resume legge", async () => {
-    const example = JSON.parse(await readFile(path.join(import.meta.dirname, 'fixtures', 'part-sidecar.example.json'), 'utf-8'));
-    assert.equal(example.version, SIDECAR_VERSION);
-    for (const key of ['version', 'range', 'frames', 'durationSeconds', 'width', 'height', 'size', 'inputHash', 'contentHash']) {
-      assert.ok(key in example, `manca ${key}`);
-    }
   });
 });

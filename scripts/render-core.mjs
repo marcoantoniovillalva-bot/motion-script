@@ -23,7 +23,7 @@ import path from 'path';
 import { bundle } from '@remotion/bundler';
 import { getCompositions, renderMedia } from '@remotion/renderer';
 import { argValue, hasFlag, formatBytes, fmtDuration } from './cli-utils.mjs';
-import { qcRender, formatQcReport, verifyAudioSeams, readVideoInfo, resolveFfmpeg, resolveFfprobe } from './qc-render.mjs';
+import { qcRender, formatQcReport, lufsOptions, verifyAudioSeams, readVideoInfo, resolveFfmpeg, resolveFfprobe } from './qc-render.mjs';
 import {
   SIDECAR_VERSION,
   checkPartInfo,
@@ -296,14 +296,13 @@ async function preflight({ outDir, partsCount, audioOnly, brollOnly, seconds, wi
   }
 
   // --- memory --------------------------------------------------------------
-  // One browser tab per render slot, about 0.7 GB each at 1080p.
+  // One browser tab per render slot, about 0.7 GB each at 1080p, plus 1.2 GB for the
+  // rest of the run. Tight memory lowers the concurrency instead of failing.
   const totalGb = os.totalmem() / 1024 ** 3;
   const freeGb = os.freemem() / 1024 ** 3;
-  const perTabGb = 0.7;
-  const baseGb = 1.2;
-  let effectiveConcurrency = concurrency;
-  if (freeGb < baseGb + concurrency * perTabGb) {
-    effectiveConcurrency = Math.max(1, Math.min(concurrency, Math.floor((freeGb - baseGb) / perTabGb)));
+  const tabsThatFit = Math.floor((freeGb - 1.2) / 0.7);
+  const effectiveConcurrency = Math.max(1, Math.min(concurrency, tabsThatFit));
+  if (effectiveConcurrency < concurrency) {
     notes.push(`memoria: ${freeGb.toFixed(1)} GB liberi su ${totalGb.toFixed(1)} GB, concurrency ${concurrency} → ${effectiveConcurrency}`);
   }
   if (freeGb < 1) {
@@ -849,14 +848,7 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
   // A finished file is not a good file: verify what ffprobe and ebur128 read from
   // it against what the composition promised. This runs before "Fatto".
   if (!hasFlag('skip-qc')) {
-    const lufsTargetRaw = argValue('lufs-target', '-14');
-    const lufsToleranceRaw = argValue('lufs-tolerance', '1.5');
-    const lufsTarget = Number(lufsTargetRaw);
-    const lufsTolerance = Number(lufsToleranceRaw);
-    if (!Number.isFinite(lufsTarget) || !Number.isFinite(lufsTolerance) || lufsTolerance < 0) {
-      console.error(`--lufs-target e --lufs-tolerance devono essere numeri (ricevuto "${lufsTargetRaw}"/"${lufsToleranceRaw}")`);
-      process.exit(1);
-    }
+    const { lufsTarget, lufsTolerance } = lufsOptions();
     console.log('\nControllo qualità del file finale (ffprobe + loudness)…');
     const qc = qcRender({
       file: outPath,
