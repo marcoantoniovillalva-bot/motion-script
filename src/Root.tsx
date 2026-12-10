@@ -17,6 +17,11 @@ const defaultTalkingHeadProps: TalkingHeadEditProps = {
   faceTrack: { duration: 120, sampleFps: 6, samples: [] },
 };
 
+/** The talking-head edit lasts as long as its footage, both formats. */
+const talkingHeadMetadata = ({ props }: { props: TalkingHeadEditProps }) => ({
+  durationInFrames: Math.max(1, Math.round(props.durationSeconds * 30)),
+});
+
 export const RemotionRoot: React.FC = () => {
   return (
     <>
@@ -62,9 +67,16 @@ export const RemotionRoot: React.FC = () => {
         width={1080}
         height={1920}
         defaultProps={defaultTalkingHeadProps}
-        calculateMetadata={({ props }: { props: TalkingHeadEditProps }) => ({
-          durationInFrames: Math.max(1, Math.round(props.durationSeconds * 30)),
-        })}
+        calculateMetadata={talkingHeadMetadata}
+      />
+      <Composition
+        id="TalkingHeadEditHorizontal"
+        component={TalkingHeadEdit}
+        fps={30}
+        width={1920}
+        height={1080}
+        defaultProps={{ ...defaultTalkingHeadProps, format: 'horizontal' }}
+        calculateMetadata={talkingHeadMetadata}
       />
     </>
   );

@@ -32,11 +32,15 @@ export type ZoomPlan = {
 export type TalkingHeadEditProps = {
   footageSrc: string;
   durationSeconds: number;
+  /** Output format: vertical 9:16 reel (default) or horizontal 16:9. */
+  format?: 'vertical' | 'horizontal';
   captions: CaptionChunk[];
   zoomPlan: ZoomPlan;
   faceTrack: FaceTrack;
   /** Optional b-roll plan (broll-plan.json) rendered between footage and captions. */
   brollPlan?: BrollPlan;
+  /** Optional background music bed, mixed under the original footage audio. */
+  music?: { src: string; volume?: number };
   /** True for the b-roll-only alpha render: hides footage and captions, transparent bg. */
   transparentBase?: boolean;
 };

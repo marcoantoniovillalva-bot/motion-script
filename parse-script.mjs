@@ -2,24 +2,11 @@ import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { loadEnv, getConfig, chatJson, chatJsonValidated, extractRaw, hashInputs, readCache, writeCache } from './scripts/llm-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Load .env then .env.local (local overrides)
-async function loadEnvFile(filename) {
-  try {
-    const env = await readFile(path.join(__dirname, filename), 'utf-8');
-    for (const line of env.split('\n')) {
-      const trimmed = line.trim().replace(/^﻿/, '');
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx === -1) continue;
-      process.env[trimmed.slice(0, eqIdx).trim()] = trimmed.slice(eqIdx + 1).trim();
-    }
-  } catch {}
-}
-await loadEnvFile('.env');
-await loadEnvFile('.env.local');
+await loadEnv(__dirname);
 
 function arg(name, fallback = null) {
   const a = process.argv.slice(2).find(x => x.startsWith(`--${name}=`));
@@ -41,12 +28,6 @@ if (!inputPath) {
   process.exit(1);
 }
 
-const apiKey = process.env.OPENROUTER_API_KEY;
-if (!apiKey || apiKey.startsWith('sk-or-...')) {
-  console.error('Errore: OPENROUTER_API_KEY non configurata.');
-  process.exit(1);
-}
-
 const PEXELS_KEY      = process.env.PEXELS_API_KEY;
 const PIXABAY_KEY     = process.env.PIXABAY_API_KEY;
 const APIFY_TOKEN     = process.env.APIFY_API_TOKEN;
@@ -54,12 +35,24 @@ const VECTEEZY_ID     = process.env.VECTEEZY_API_ID;
 const VECTEEZY_SECRET = process.env.VECTEEZY_API_SECRET;
 // Vecteezy V2: VECTEEZY_API_ID (account id, path segment) + VECTEEZY_API_SECRET (Bearer).
 // No separate V2 key needed — see scripts/vecteezy-client.ts for the verified endpoints.
-const MODEL           = 'anthropic/claude-sonnet-4-5';
-const BASE_URL     = 'https://openrouter.ai/api/v1/chat/completions';
+const { MODEL } = getConfig();
 
 const scriptText      = await readFile(path.resolve(__dirname, inputPath), 'utf-8');
 const wordCount       = scriptText.trim().split(/\s+/).length;
 const estimatedDuration = Math.round(wordCount / 2.2);
+const slug = slugify(title);
+const inputHash = hashInputs('parse-script', 'v1', MODEL, scriptText, title, format, imagePath ?? '');
+const cachePath = path.join(__dirname, 'props', slug + '.json.llm-cache.json');
+const force = process.argv.includes('--force');
+const cached = (!force) ? readCache(cachePath, inputHash) : null;
+if (cached) {
+  const outDir = path.join(__dirname, 'props');
+  await mkdir(outDir, { recursive: true });
+  await writeFile(path.join(outDir, slug + '.json'), JSON.stringify(cached, null, 2), 'utf-8');
+  console.log(`Cache hit — props scritti da cache: props/${slug}.json`);
+  process.exit(0);
+}
+
 
 console.log(`Copione: ${wordCount} parole → durata stimata ~${estimatedDuration}s`);
 
@@ -70,23 +63,6 @@ const LOTTIE_CONCEPTS = [
   'code-terminal','warning','rocket','idea','lock-security','settings',
   'check-success','clock','analytics','ai-processing','machine-learning','network-nodes',
 ];
-
-// Known brand → official interface URL (force screenshot scene)
-// Public-facing landing pages (no login required — thum.io can capture them)
-const BRAND_URLS = {
-  'chatgpt':    { url: 'https://openai.com/chatgpt',       label: 'ChatGPT' },
-  'openai':     { url: 'https://openai.com',               label: 'OpenAI' },
-  'gpt':        { url: 'https://openai.com/chatgpt',       label: 'ChatGPT' },
-  'claude':     { url: 'https://www.anthropic.com/claude', label: 'Claude AI' },
-  'anthropic':  { url: 'https://www.anthropic.com',        label: 'Anthropic' },
-  'gemini':     { url: 'https://deepmind.google/gemini',   label: 'Google Gemini' },
-  'deepseek':   { url: 'https://www.deepseek.com',         label: 'DeepSeek' },
-  'llama':      { url: 'https://ai.meta.com/llama',        label: 'Meta LLaMA' },
-  'midjourney': { url: 'https://www.midjourney.com',       label: 'Midjourney' },
-  'perplexity': { url: 'https://www.perplexity.ai',        label: 'Perplexity' },
-  'github':     { url: 'https://github.com',               label: 'GitHub' },
-  'huggingface':{ url: 'https://huggingface.co',           label: 'Hugging Face' },
-};
 
 const SYSTEM_PROMPT = `Sei un esperto di motion graphics e video marketing. Trasformi copioni testuali in strutture JSON per video animati senza voce, ricchi di contenuto visivo.
 
@@ -259,39 +235,15 @@ if (imagePath) {
 
 console.log(`Chiamata AI (${MODEL})...`);
 
-const response = await fetch(BASE_URL, {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-    'HTTP-Referer': 'https://github.com/marketizzati',
-    'X-Title': 'Marketizzati Motion Script',
-  },
-  body: JSON.stringify({
-    model: MODEL,
-    messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user',   content: userContent },
-    ],
-    temperature: 0.3,
-    max_tokens:  8192,
-  }),
-});
-
-if (!response.ok) {
-  console.error(`Errore API (${response.status}):`, await response.text());
-  process.exit(1);
-}
-
-const data = await response.json();
-const raw  = data.choices?.[0]?.message?.content ?? '';
-
-const jsonMatch = raw.match(/\{[\s\S]*\}/);
-if (!jsonMatch) { console.error('Risposta AI non contiene JSON:\n', raw); process.exit(1); }
-
 let parsed;
-try { parsed = JSON.parse(jsonMatch[0]); }
-catch (e) { console.error('JSON non valido:\n', raw); process.exit(1); }
+try {
+  parsed = await chatJsonValidated([
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user',   content: userContent },
+  ], (p) => (Array.isArray(p?.scenes) && p.scenes.length > 0) ? true : { ok: false, errors: 'scenes must be a non-empty array' },
+  { temperature: 0.3, numPredict: 8192, maxTokens: 16384, title: 'Marketizzati Motion Script' });
+} catch (e) { console.error(e.message); process.exit(1); }
+
 
 parsed.title  = title;
 parsed.format = format;
@@ -439,31 +391,19 @@ function isGenericChat(prompt, response) {
 async function generateBrandChat(brandId, hint) {
   const brandName = BRAND_NAMES[brandId] ?? 'AI';
   try {
-    const r = await fetch(BASE_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'https://github.com/marketizzati',
-        'X-Title': 'Marketizzati Motion Script',
-      },
-      body: JSON.stringify({
-        model: MODEL,
-        messages: [
-          { role: 'system', content: `Sei un copywriter. Data una tematica, scrivi UNA micro-conversazione realistica tra un utente e ${brandName}. Rispondi SOLO con JSON valido, senza markdown: {"prompt":"domanda dell'utente","response":"risposta dell'AI"}. REGOLE: prompt max 11 parole, response max 18 parole, in italiano, SPECIFICI e strettamente coerenti con la tematica indicata. VIETATO usare frasi generiche tipo "come posso usarti al meglio" o "scrivi prompt chiari e specifici". La domanda deve riguardare l'argomento concreto del copione.` },
-          { role: 'user', content: `TEMATICA DI QUESTA SCENA: ${hint}\n\nCONTESTO (copione completo):\n${scriptText}` },
-        ],
-        temperature: 0.5,
-        max_tokens: 300,
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!r.ok) return null;
-    const d = await r.json();
-    const raw = d.choices?.[0]?.message?.content ?? '';
-    const m = raw.match(/\{[\s\S]*\}/);
+    let raw;
+    try {
+      raw = await chatJson([
+        { role: 'system', content: `Sei un copywriter. Data una tematica, scrivi UNA micro-conversazione realistica tra un utente e ${brandName}. Rispondi SOLO con JSON valido, senza markdown: {"prompt":"domanda dell'utente","response":"risposta dell'AI"}. REGOLE: prompt max 11 parole, response max 18 parole, in italiano, SPECIFICI e strettamente coerenti con la tematica indicata. VIETATO usare frasi generiche tipo "come posso usarti al meglio" o "scrivi prompt chiari e specifici". La domanda deve riguardare l'argomento concreto del copione.` },
+        { role: 'user', content: `TEMATICA DI QUESTA SCENA: ${hint}
+
+CONTESTO (copione completo):
+${scriptText}` },
+      ], { temperature: 0.5, numPredict: 512, maxTokens: 300, title: 'Marketizzati Motion Script', signal: AbortSignal.timeout(30000) });
+    } catch { return null; }
+    const m = extractRaw(raw);
     if (!m) return null;
-    const obj = JSON.parse(m[0]);
+    const obj = JSON.parse(m);
     if (obj.prompt && obj.response && !isGenericChat(obj.prompt, obj.response)) {
       return { prompt: String(obj.prompt).trim(), response: String(obj.response).trim() };
     }
@@ -536,7 +476,6 @@ if (brandFixed > 0) console.log(`  ✓ ${brandFixed} chat brand corrette (erano 
 
 // ─── Asset fetching ───────────────────────────────────────────────────────────
 
-const slug      = slugify(title);
 const assetBase = path.join(__dirname, 'public', 'assets', slug);
 await mkdir(assetBase, { recursive: true });
 
@@ -860,6 +799,7 @@ const outDir  = path.join(__dirname, 'props');
 await mkdir(outDir, { recursive: true });
 const outPath = path.join(outDir, `${slug}.json`);
 await writeFile(outPath, JSON.stringify(parsed, null, 2), 'utf-8');
+writeCache(cachePath, inputHash, parsed);
 
 const totalDuration = parsed.scenes[parsed.scenes.length - 1].end;
 console.log(`\n✓ Props salvate: ${outPath}`);

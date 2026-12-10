@@ -1,0 +1,33 @@
+{
+  "duration": 12,
+  "segments": [
+    {
+      "start": 0.5,
+      "end": 2.5,
+      "template": "card",
+      "asset": { "kind": "stat", "value": "3x", "label": "più veloce" },
+      "reason": "numero"
+    },
+    {
+      "start": 3,
+      "end": 6,
+      "template": "split",
+      "asset": { "kind": "image", "src": "fixtures/team.jpg" },
+      "reason": "processo"
+    },
+    {
+      "start": 6.5,
+      "end": 9,
+      "template": "pip",
+      "asset": { "kind": "mockui", "variant": "tasks", "items": ["a", "b"] },
+      "reason": "prodotto"
+    },
+    {
+      "start": 9.5,
+      "end": 11,
+      "template": "takeover",
+      "asset": { "kind": "logos", "srcs": ["fixtures/logo-a.svg", "fixtures/logo-b.svg"] },
+      "reason": "brand"
+    }
+  ]
+}

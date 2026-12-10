@@ -7,27 +7,13 @@
 
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import path from 'path';
+import { loadEnv, getConfig, chatJsonValidated, hashInputs, readCache, writeCache } from './llm-config.mjs';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
 // Load .env then .env.local (local overrides) — same convention as parse-script.mjs
-async function loadEnvFile(filename) {
-  try {
-    const env = await readFile(path.join(rootDir, filename), 'utf-8');
-    for (const line of env.split('\n')) {
-      const trimmed = line.trim().replace(/^﻿/, '');
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx === -1) continue;
-      process.env[trimmed.slice(0, eqIdx).trim()] = trimmed.slice(eqIdx + 1).trim();
-    }
-  } catch {}
-}
-await loadEnvFile('.env');
-await loadEnvFile('.env.local');
-
 function argValue(name, fallback = null) {
   const arg = process.argv.slice(2).find((item) => item.startsWith(`--${name}=`));
   return arg ? arg.split('=').slice(1).join('=') : fallback;
@@ -41,14 +27,8 @@ if (!captionsPath || !outputPath) {
   process.exit(1);
 }
 
-const apiKey = process.env.OPENROUTER_API_KEY;
-if (!apiKey || apiKey.startsWith('sk-or-...')) {
-  console.error('Errore: OPENROUTER_API_KEY non configurata.');
-  process.exit(1);
-}
-
-const MODEL = 'anthropic/claude-sonnet-4-5';
-const BASE_URL = 'https://openrouter.ai/api/v1/chat/completions';
+await loadEnv(rootDir);
+const { MODEL } = getConfig();
 
 const captionsData = JSON.parse(await readFile(path.resolve(captionsPath), 'utf-8'));
 const chunks = captionsData.chunks || [];
@@ -87,47 +67,27 @@ Formato risposta:
 
 const userContent = `TRASCRIZIONE (durata totale ${duration.toFixed(2)}s):\n---\n${transcriptLines}\n---\n\nGenera il piano di zoom completo per l'intera durata.`;
 
+const inputHash = hashInputs('zoom-plan', 'v1', MODEL, JSON.stringify(chunks), duration);
+const cachePath = outputPath + '.llm-cache.json';
+const force = process.argv.includes('--force');
+const cachedZoom = (!force) ? readCache(cachePath, inputHash) : null;
+if (cachedZoom) {
+  await mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
+  await writeFile(path.resolve(outputPath), JSON.stringify(cachedZoom, null, 2) + '\n', 'utf-8');
+  console.log(`Cache hit - piano di zoom scritto da cache: ${outputPath}`);
+  process.exit(0);
+}
+
 console.log(`Chiamata AI (${MODEL}) per il piano di zoom...`);
-
-const response = await fetch(BASE_URL, {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-    'HTTP-Referer': 'https://github.com/marketizzati',
-    'X-Title': 'Marketizzati Talking Head Editor',
-  },
-  body: JSON.stringify({
-    model: MODEL,
-    messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: userContent },
-    ],
-    temperature: 0.4,
-    max_tokens: 8192,
-  }),
-});
-
-if (!response.ok) {
-  console.error(`Errore API (${response.status}):`, await response.text());
-  process.exit(1);
-}
-
-const data = await response.json();
-const raw = data.choices?.[0]?.message?.content ?? '';
-const jsonMatch = raw.match(/\{[\s\S]*\}/);
-if (!jsonMatch) {
-  console.error('Risposta AI non contiene JSON:\n', raw);
-  process.exit(1);
-}
 
 let parsed;
 try {
-  parsed = JSON.parse(jsonMatch[0]);
-} catch (e) {
-  console.error('JSON non valido:\n', raw);
-  process.exit(1);
-}
+  parsed = await chatJsonValidated([
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: userContent },
+  ], (p) => (Array.isArray(p?.beats) && p.beats.length > 0) ? true : { ok: false, errors: 'beats must be a non-empty array' },
+  { temperature: 0.4, numPredict: 8192, maxTokens: 8192, title: 'Marketizzati Talking Head Editor' });
+} catch (e) { console.error(e.message); process.exit(1); }
 
 const beats = parsed.beats || [];
 if (!beats.length) {
@@ -149,6 +109,7 @@ await writeFile(
   JSON.stringify({ duration, beats }, null, 2) + '\n',
   'utf-8',
 );
+writeCache(cachePath, inputHash, { duration, beats });
 
 console.log(`Piano di zoom scritto: ${outputPath} (${beats.length} beat)`);
 const counts = beats.reduce((acc, b) => { acc[b.style] = (acc[b.style] || 0) + 1; return acc; }, {});

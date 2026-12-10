@@ -605,13 +605,16 @@ type Props = {
   plan?: BrollPlan;
   /** Normalized Y of the caption anchor — cards must stay BELOW the captions. */
   captionY: number;
+  /** Horizontal 16:9 layout: b-roll lives in a panel on the right instead of the
+   *  vertical card/split/pip geometry (which assumes a 9:16 frame). */
+  horizontal?: boolean;
 };
 
 /** B-roll layer for TalkingHeadEdit: renders between footage and captions.
  *  Templates (see .claude/skills/broll-director/SKILL.md): CARD (glass card in the free
  *  band below the captions), SPLIT (macOS-style window in the top half — the footage
  *  repositioning for split lives in TalkingHeadEdit, not here), TAKEOVER (fullscreen). */
-export const BrollLayer: React.FC<Props> = ({ plan, captionY }) => {
+export const BrollLayer: React.FC<Props> = ({ plan, captionY, horizontal }) => {
   const frame = useCurrentFrame();
   const { fps, height, width } = useVideoConfig();
   const t = frame / fps;
@@ -627,6 +630,44 @@ export const BrollLayer: React.FC<Props> = ({ plan, captionY }) => {
       <AbsoluteFill style={{ opacity, pointerEvents: 'none' }}>
         <div style={{ width: '100%', height: '100%', scale: String(1.06 - p * 0.06) }}>
           <AssetContent asset={seg.asset} compact={false} local={t - seg.start} />
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  if (horizontal) {
+    // 16:9 layout: a floating glass panel in the upper right, clear of the speaker's
+    // face (centered) and of the lower-third captions. `split` gets the macOS chrome;
+    // every other template uses the same glass card as the vertical CARD preset.
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none' }}>
+        <div
+          style={{
+            position: 'absolute',
+            right: width * 0.04,
+            top: height * 0.06,
+            width: width * 0.34,
+            height: height * 0.62,
+            opacity,
+            translate: `0px ${(p - 1) * 60}px`,
+            scale: String(0.92 + p * 0.08),
+            transformOrigin: 'center center',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          {seg.template === 'split' ? (
+            <div style={{ width: '100%', height: '100%' }}>
+              <MacWindow>
+                <AssetContent asset={seg.asset} compact={false} local={t - seg.start} />
+              </MacWindow>
+            </div>
+          ) : (
+            <GlassCard intensity="strong" accentColor={ORANGE} borderRadius={34} style={{ overflow: 'hidden', width: '100%' }}>
+              <AssetContent asset={seg.asset} compact local={t - seg.start} />
+            </GlassCard>
+          )}
         </div>
       </AbsoluteFill>
     );
@@ -804,7 +845,9 @@ export const BrollAudio: React.FC<{ plan?: BrollPlan }> = ({ plan }) => {
         const startF = Math.round(seg.start * fps);
         const isSplitLike = seg.template === 'split' || seg.template === 'takeover';
         const entrySfx = isSplitLike ? 'sfx/whoosh.wav' : 'sfx/pop.wav';
-        const entryVol = isSplitLike ? 0.32 : 0.38;
+        // A dense photo plan has an entry every few seconds: keep image transitions
+        // almost silent so the music bed and the voice stay in front.
+        const entryVol = seg.asset.kind === 'image' ? (isSplitLike ? 0.16 : 0.11) : isSplitLike ? 0.32 : 0.38;
         const ticks: number[] = [];
         if (seg.asset.kind === 'mockui' && (seg.asset.variant === 'tasks' || seg.asset.variant === 'chat')) {
           const items = seg.asset.items?.length ? seg.asset.items : ['a', 'b', 'c'];

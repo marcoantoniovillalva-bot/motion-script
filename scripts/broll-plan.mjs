@@ -7,24 +7,12 @@
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { loadEnv, getConfig, chatJsonValidated, hashInputs, readCache, writeCache } from './llm-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
-async function loadEnvFile(filename) {
-  try {
-    const env = await readFile(path.join(rootDir, filename), 'utf-8');
-    for (const line of env.split('\n')) {
-      const trimmed = line.trim().replace(/^﻿/, '');
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx === -1) continue;
-      process.env[trimmed.slice(0, eqIdx).trim()] = trimmed.slice(eqIdx + 1).trim();
-    }
-  } catch {}
-}
-await loadEnvFile('.env');
-await loadEnvFile('.env.local');
+await loadEnv(rootDir);
 
 function argValue(name, fallback = null) {
   const arg = process.argv.slice(2).find((item) => item.startsWith(`--${name}=`));
@@ -34,20 +22,16 @@ function argValue(name, fallback = null) {
 const captionsPath = argValue('captions');
 const outputPath = argValue('output');
 const slug = argValue('slug', 'video');
+const format = argValue('format', 'vertical');
+const language = argValue('language', 'it');
+const languageName = language === 'es' ? 'SPAGNOLO' : language === 'en' ? 'INGLESE' : 'ITALIANO';
 
 if (!captionsPath || !outputPath) {
   console.error('Uso: node scripts/broll-plan.mjs --captions=raw-edits/<slug>/captions-trimmed.json --output=raw-edits/<slug>/broll-plan.json [--slug=<slug>]');
   process.exit(1);
 }
 
-const apiKey = process.env.OPENROUTER_API_KEY;
-if (!apiKey || apiKey.startsWith('sk-or-...')) {
-  console.error('Errore: OPENROUTER_API_KEY non configurata.');
-  process.exit(1);
-}
-
-const MODEL = 'anthropic/claude-sonnet-4-5';
-const BASE_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const { MODEL } = getConfig();
 
 const captionsData = JSON.parse(await readFile(path.resolve(captionsPath), 'utf-8'));
 const chunks = captionsData.chunks || [];
@@ -56,12 +40,23 @@ if (!chunks.length) {
   process.exit(1);
 }
 const duration = Number(captionsData.duration || chunks[chunks.length - 1].end);
+const inputHash = hashInputs('broll-plan', 'v1', MODEL, JSON.stringify(chunks), duration, slug, format, language);
+const cachePath = outputPath + '.llm-cache.json';
+const force = process.argv.includes('--force');
+const cachedBroll = (!force) ? readCache(cachePath, inputHash) : null;
+if (cachedBroll) {
+  await mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
+  await writeFile(path.resolve(outputPath), JSON.stringify(cachedBroll, null, 2) + '\n', 'utf-8');
+  console.log(`Cache hit - piano b-roll scritto da cache: ${outputPath}`);
+  process.exit(0);
+}
+
 
 const transcriptLines = chunks
   .map((c) => `[${c.start.toFixed(2)}-${c.end.toFixed(2)}] ${c.text}`)
   .join('\n');
 
-const SYSTEM_PROMPT = `Sei il regista dei b-roll per video talking-head verticali (reel) su marketing/business/IA — palette bianco caldo/arancione, estetica premium "glass Apple".
+const SYSTEM_PROMPT = `Sei il regista dei b-roll per video talking-head su marketing/business/IA — palette bianco caldo/arancione, estetica premium "glass Apple".
 
 Leggi una trascrizione con timestamp e decidi DOVE inserire elementi visivi di supporto (b-roll), QUALE template usare e COSA mostrare. Il b-roll deve illustrare ciò che viene DETTO in quel momento, mai distrarre.
 
@@ -90,62 +85,34 @@ BUSSOLA DEI CONTENUTI — parole chiave da imprenditore: quando il parlato tocca
 DINAMISMO: ogni b-roll deve essere VIVO. Le icone/emoji fluttuano da sole (automatico), le mockui si animano da sole, ma per i momenti chiave preferisci video e mockui alle foto statiche. Nei PRIMI 10 SECONDI usa solo asset dinamici: mockui, video, o icone — mai foto statiche o solo testo.
 
 REGOLE FERREE (aggiornate 2026-07-15 su feedback cliente — "il video deve essere sempre in movimento"):
-- DENSITÀ ALTA: 12-18 segmenti per un video di ~2 minuti. La maggior parte del video deve avere qualcosa a schermo, con pause di respiro brevi (1.5-3s) tra un segmento e l'altro.
+- DENSITÀ: 12-18 segmenti per un video di ~2 minuti; per video lunghi (>5 minuti) 1 segmento ogni 20-30 secondi (non di più: il piano deve restare gestibile). La maggior parte del video deve avere qualcosa a schermo, con pause di respiro brevi (1.5-3s) tra un segmento e l'altro.
 - PRIMI 10 SECONDI = HOOK VISIVO: obbligatori ALMENO 2 elementi b-roll nei primi 10 secondi (qui si decide se lo spettatore resta). Solo gli ultimi ~6 secondi (chiusura CTA) restano puliti per il contatto visivo.
 - VARIETÀ OBBLIGATORIA: mai due segmenti consecutivi con lo stesso template O lo stesso tipo di asset. Alterna: split con schermata → card emoji → card testo/stat → split con video → card lista… Il ritmo visivo è parte del contenuto.
 - ABBINAMENTO CONTENUTO-ASSET: processi/prodotti/schermate concrete ("gestire i dati", "automatizzare", "dashboard") → split con foto/video stock che MOSTRA quella schermata o quel processo; momenti emotivi/punchline → card emoji 3D; numeri → card stat; elenchi → card list; brand nominati → logo svgl.
 - Durata segmenti: card 2.5-5s, split 3-6s, takeover 2-4s. Mai sovrapposti, minimo ~1.5s di pausa tra segmenti.
 - Massimo 1 takeover ogni 4+ segmenti.
-- Testi delle card in ITALIANO, brevissimi (da leggere in 2 secondi). Query/prompt delle immagini in INGLESE.
+- Testi delle card in ${languageName}, brevissimi (da leggere in 2 secondi). Query/prompt delle immagini in INGLESE.
 - I contenuti devono riprendere le parole ESATTE pronunciate in quel range temporale.
 - Rispondi SOLO con un oggetto JSON valido.
 
 Formato risposta:
 { "segments": [ { "start": 12.4, "end": 16.8, "template": "card", "asset": { "kind": "stat", "value": "...", "label": "..." }, "reason": "breve motivazione" } ] }`;
 
-const userContent = `TRASCRIZIONE (durata totale ${duration.toFixed(2)}s):\n---\n${transcriptLines}\n---\n\nGenera il piano b-roll completo.`;
+const formatNote = format === 'horizontal'
+  ? `\n\nFORMATO ORIZZONTALE 16:9: card e split vengono mostrati in un pannello laterale destro; evita riferimenti a "metà superiore" o "sotto i sottotitoli".`
+  : '';
+const userContent = `TRASCRIZIONE (durata totale ${duration.toFixed(2)}s):\n---\n${transcriptLines}\n---${formatNote}\n\nGenera il piano b-roll completo.`;
 
 console.log(`Chiamata AI (${MODEL}) per il piano b-roll...`);
 
-const response = await fetch(BASE_URL, {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-    'HTTP-Referer': 'https://github.com/marketizzati',
-    'X-Title': 'Marketizzati Talking Head Editor',
-  },
-  body: JSON.stringify({
-    model: MODEL,
-    messages: [
-      { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: userContent },
-    ],
-    temperature: 0.4,
-    max_tokens: 8192,
-  }),
-});
-
-if (!response.ok) {
-  console.error(`Errore API (${response.status}):`, await response.text());
-  process.exit(1);
-}
-
-const data = await response.json();
-const raw = data.choices?.[0]?.message?.content ?? '';
-const jsonMatch = raw.match(/\{[\s\S]*\}/);
-if (!jsonMatch) {
-  console.error('Risposta AI non contiene JSON:\n', raw);
-  process.exit(1);
-}
-
 let parsed;
 try {
-  parsed = JSON.parse(jsonMatch[0]);
-} catch {
-  console.error('JSON non valido:\n', raw);
-  process.exit(1);
-}
+  parsed = await chatJsonValidated([
+    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'user', content: userContent },
+  ], (p) => (Array.isArray(p?.segments)) ? true : { ok: false, errors: 'segments must be an array' },
+  { temperature: 0.4, numPredict: 8192, maxTokens: 8192, title: 'Marketizzati Talking Head Editor' });
+} catch (e) { console.error(e.message); process.exit(1); }
 
 let segments = Array.isArray(parsed.segments) ? parsed.segments : [];
 if (!segments.length) {
@@ -168,6 +135,7 @@ for (const seg of segments) {
 
 await mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
 await writeFile(path.resolve(outputPath), JSON.stringify({ segments: sanitized }, null, 2) + '\n', 'utf-8');
+writeCache(cachePath, inputHash, { segments: sanitized });
 
 console.log(`Piano b-roll scritto: ${outputPath} (${sanitized.length} segmenti)`);
 for (const s of sanitized) {

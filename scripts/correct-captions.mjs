@@ -13,25 +13,12 @@
 import { readFile, writeFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { loadEnv, getConfig, chatJsonValidated, hashInputs, readCache, writeCache } from './llm-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
-// Load .env then .env.local (local overrides) — same convention as parse-script.mjs
-async function loadEnvFile(filename) {
-  try {
-    const env = await readFile(path.join(rootDir, filename), 'utf-8');
-    for (const line of env.split('\n')) {
-      const trimmed = line.trim().replace(/^﻿/, '');
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx === -1) continue;
-      process.env[trimmed.slice(0, eqIdx).trim()] = trimmed.slice(eqIdx + 1).trim();
-    }
-  } catch {}
-}
-await loadEnvFile('.env');
-await loadEnvFile('.env.local');
+await loadEnv(rootDir);
 
 function argValue(name, fallback = null) {
   const arg = process.argv.slice(2).find((item) => item.startsWith(`--${name}=`));
@@ -49,14 +36,7 @@ const logPath = argValue(
   path.join(path.dirname(path.resolve(captionsPath)), 'captions-corrections.json'),
 );
 
-const apiKey = process.env.OPENROUTER_API_KEY;
-if (!apiKey || apiKey.startsWith('sk-or-...')) {
-  console.error('Errore: OPENROUTER_API_KEY non configurata.');
-  process.exit(1);
-}
-
-const MODEL = 'anthropic/claude-sonnet-4-5';
-const BASE_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const { MODEL } = getConfig();
 
 const captionsData = JSON.parse(await readFile(path.resolve(captionsPath), 'utf-8'));
 const chunks = captionsData.chunks || [];
@@ -67,6 +47,11 @@ if (!chunks.length) {
 
 const numberedLines = chunks.map((c, i) => `#${i}: ${c.text}`).join('\n');
 const flowingText = chunks.map((c) => c.text).join(' ');
+const inputHash = hashInputs('correct-captions', 'v1', MODEL, JSON.stringify(chunks));
+const cachePath = logPath + '.llm-cache.json';
+const force = process.argv.includes('--force');
+const cachedCorrections = (!force) ? readCache(cachePath, inputHash) : null;
+
 
 const SYSTEM_PROMPT = `Sei un correttore di trascrizioni automatiche (ASR/Whisper) in italiano per video talking-head su marketing, business e IA.
 
@@ -103,49 +88,23 @@ Formato risposta (corrections può essere vuoto):
 
 const userContent = `DISCORSO COMPLETO (contesto):\n---\n${flowingText}\n---\n\nSOTTOTITOLI (${chunks.length} chunk):\n---\n${numberedLines}\n---\n\nTrova e correggi gli errori di trascrizione contestuali.`;
 
-console.log(`Chiamata AI (${MODEL}) per la correzione contestuale dei sottotitoli...`);
-
-const response = await fetch(BASE_URL, {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${apiKey}`,
-    'Content-Type': 'application/json',
-    'HTTP-Referer': 'https://github.com/marketizzati',
-    'X-Title': 'Marketizzati Talking Head Editor',
-  },
-  body: JSON.stringify({
-    model: MODEL,
-    messages: [
+let corrections;
+if (cachedCorrections) {
+  corrections = Array.isArray(cachedCorrections) ? cachedCorrections : [];
+  console.log(`Cache hit - ${corrections.length} correzioni caricate da cache.`);
+} else {
+  console.log(`Chiamata AI (${MODEL}) per la correzione contestuale dei sottotitoli...`);
+  let parsed;
+  try {
+    parsed = await chatJsonValidated([
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: userContent },
-    ],
-    temperature: 0.2,
-    max_tokens: 4096,
-  }),
-});
-
-if (!response.ok) {
-  console.error(`Errore API (${response.status}):`, await response.text());
-  process.exit(1);
+    ], (p) => Array.isArray(p?.corrections) ? true : { ok: false, errors: 'corrections must be an array' },
+    { temperature: 0.2, numPredict: 4096, maxTokens: 4096, title: 'Marketizzati Talking Head Editor' });
+  } catch (e) { console.error(e.message); process.exit(1); }
+  corrections = Array.isArray(parsed.corrections) ? parsed.corrections : [];
+  writeCache(cachePath, inputHash, corrections);
 }
-
-const data = await response.json();
-const raw = data.choices?.[0]?.message?.content ?? '';
-const jsonMatch = raw.match(/\{[\s\S]*\}/);
-if (!jsonMatch) {
-  console.error('Risposta AI non contiene JSON:\n', raw);
-  process.exit(1);
-}
-
-let parsed;
-try {
-  parsed = JSON.parse(jsonMatch[0]);
-} catch {
-  console.error('JSON non valido:\n', raw);
-  process.exit(1);
-}
-
-const corrections = Array.isArray(parsed.corrections) ? parsed.corrections : [];
 const applied = [];
 const skipped = [];
 

@@ -16,9 +16,14 @@ public/assets/
 public/asset-plans/
 public/asset-candidates/
 public/captions/
+# Basi musicali per-video (66 MB di file): restano fuori da Git, si passano con --music
+public/audio/
 
 # Props generate dall'AI (specifiche per ogni utente)
 props/
+
+# Cache dei direttori IA (riproducibili dagli input: <output>.llm-cache.json)
+*.llm-cache.json
 
 # Build artifacts
 dist/
