@@ -64,23 +64,6 @@ const LOTTIE_CONCEPTS = [
   'check-success','clock','analytics','ai-processing','machine-learning','network-nodes',
 ];
 
-// Known brand → official interface URL (force screenshot scene)
-// Public-facing landing pages (no login required — thum.io can capture them)
-const BRAND_URLS = {
-  'chatgpt':    { url: 'https://openai.com/chatgpt',       label: 'ChatGPT' },
-  'openai':     { url: 'https://openai.com',               label: 'OpenAI' },
-  'gpt':        { url: 'https://openai.com/chatgpt',       label: 'ChatGPT' },
-  'claude':     { url: 'https://www.anthropic.com/claude', label: 'Claude AI' },
-  'anthropic':  { url: 'https://www.anthropic.com',        label: 'Anthropic' },
-  'gemini':     { url: 'https://deepmind.google/gemini',   label: 'Google Gemini' },
-  'deepseek':   { url: 'https://www.deepseek.com',         label: 'DeepSeek' },
-  'llama':      { url: 'https://ai.meta.com/llama',        label: 'Meta LLaMA' },
-  'midjourney': { url: 'https://www.midjourney.com',       label: 'Midjourney' },
-  'perplexity': { url: 'https://www.perplexity.ai',        label: 'Perplexity' },
-  'github':     { url: 'https://github.com',               label: 'GitHub' },
-  'huggingface':{ url: 'https://huggingface.co',           label: 'Hugging Face' },
-};
-
 const SYSTEM_PROMPT = `Sei un esperto di motion graphics e video marketing. Trasformi copioni testuali in strutture JSON per video animati senza voce, ricchi di contenuto visivo.
 
 FILOSOFIA VISIVA — REGOLA ASSOLUTA:

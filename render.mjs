@@ -63,7 +63,7 @@ const assetPlanPath = path.join(__dirname, 'public', 'asset-plans', week || 'man
 if (!noFootage && existsSync(footagePath)) {
   inputProps.footage = {
     src: `footage/${footageWeek}/${footageFileName}`,
-    fit: inputProps.format === 'horizontal' ? 'cover' : 'cover',
+    fit: 'cover',
     opacity: inputProps.format === 'horizontal' ? 0.22 : 0.34,
   };
   console.log(`Using footage: ${footagePath}`);
