@@ -231,21 +231,19 @@ function estimateVideoBytes({ seconds, width, height, crf, videoBitrate, brollOn
  * one byte: existsSync() is true for a file locked by another program, and a 0-byte file
  * only fails in the middle of the render.
  */
-function readBlockedReason(file) {
-  if (!existsSync(file)) return 'file non trovato';
+export function readBlockedReason(file) {
+  let fd;
   try {
     const stats = statSync(file);
     if (!stats.isFile()) return 'non è un file';
     if (stats.size === 0) return 'file vuoto (0 byte)';
-    const fd = openSync(file, 'r');
-    try {
-      readSync(fd, Buffer.alloc(1), 0, 1, 0);
-    } finally {
-      closeSync(fd);
-    }
+    fd = openSync(file, 'r');
+    readSync(fd, Buffer.alloc(1), 0, 1, 0);
     return null;
   } catch (error) {
-    return `non leggibile (${error.code ?? error.message})`;
+    return error.code === 'ENOENT' ? 'file non trovato' : `non leggibile (${error.code ?? error.message})`;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -624,12 +622,12 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
   const audioOnly = multiPart && !brollOnly;
   const chunkDir = path.join(path.dirname(outPath), `.chunks-${slug}-${path.basename(outPath, path.extname(outPath))}`);
 
-  const inputFiles = [
-    { what: 'footage', file: publicCompositedPath },
-    ...(musicSrc ? [{ what: 'musica', file: path.join(publicDir, musicSrc) }] : []),
-  ];
   const concurrency = await preflight({
-    inputs: inputFiles,
+    // Files the browser reads through staticFile(): a locked or empty one stops the run.
+    inputs: [
+      { what: 'footage', file: publicCompositedPath },
+      ...(musicSrc ? [{ what: 'musica', file: path.join(publicDir, musicSrc) }] : []),
+    ],
     outDir: path.dirname(outPath),
     partsCount: ranges.length,
     audioOnly,
