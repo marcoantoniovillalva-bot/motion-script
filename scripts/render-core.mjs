@@ -380,16 +380,11 @@ async function preflight({ outDir, partsCount, audioOnly, brollOnly, seconds, wi
   return effectiveConcurrency;
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Errors that a second attempt usually fixes. The reported one: the browser tab that
  * renders a part loses the stream of the multi-GB composited footage, its delayRender
  * times out, and Remotion reports "Downloading … failed: server sent no data for 20
  * seconds". The file is fine and the next attempt reads it.
- * Exported so the retry rule can be checked without a render.
  */
 export function isTransientRenderError(error) {
   const text = `${error?.message ?? error}\n${error?.stack ?? ''}`;
@@ -397,28 +392,26 @@ export function isTransientRenderError(error) {
 }
 
 /**
- * Runs one render step and retries it after a wait when it fails for a transient
+ * Runs one render step and does it again after a wait when it fails for a transient
  * reason, so a first pass does not need a relaunch by hand. The wait doubles at every
  * attempt (15 s, then 30 s) and the partial file is removed before each retry.
  * --render-retries=0 turns the retry off, --retry-delay=<s> sets the first wait.
- * Exported so the rule can be checked with a stub instead of a real render.
+ * `retries` and `delayMs` let a test set both without a flag and without a wait.
  */
 export async function withRenderRetry(label, run, { outputLocation, retries, delayMs } = {}) {
-  const rawRetries = Number(argValue('render-retries', '2'));
-  const attempts = retries ?? (Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, rawRetries)) : 2);
+  const maxRetries = retries ?? Math.min(5, Math.max(0, Number(argValue('render-retries', '2')) || 0));
   const firstDelay = delayMs ?? Math.max(0, Number(argValue('retry-delay', '15')) || 0) * 1000;
 
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await run();
     } catch (error) {
-      const firstLine = String(error?.message ?? error).split('\n')[0];
-      if (attempt >= attempts || !isTransientRenderError(error)) throw error;
+      if (attempt >= maxRetries || !isTransientRenderError(error)) throw error;
       const wait = firstDelay * 2 ** attempt;
-      console.error(`\n  ${label}: interrotto (${firstLine})`);
-      console.error(`  riprovo tra ${Math.round(wait / 1000)} s · tentativo ${attempt + 2} di ${attempts + 1}…`);
+      console.error(`\n  ${label}: interrotto (${String(error?.message ?? error).split('\n')[0]})`);
+      console.error(`  riprovo tra ${Math.round(wait / 1000)} s · tentativo ${attempt + 2} di ${maxRetries + 1}…`);
       if (outputLocation) await rm(outputLocation, { force: true });
-      await sleep(wait);
+      await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
 }
@@ -753,8 +746,6 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     console.log(`\n[parte ${i + 1}/${ranges.length}] frame ${from}-${to} (${fmtDuration(partFrames / FPS)})`);
     const started = Date.now();
     let lastReported = -1;
-    // A part that dies while the browser streams the footage is retried after a wait
-    // instead of ending the whole run.
     const renderPart = () => {
       lastReported = -1; // progress starts again from zero on a retry
       return renderMedia({
