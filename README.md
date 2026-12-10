@@ -90,6 +90,11 @@ the picture is estimated from the measured CRF curve. If the total does not fit,
 stops in one second and says how much it needs and where. Tight memory lowers `--concurrency`
 instead of failing. `--skip-preflight` prints the problems and goes on.
 
+**Retry.** A part that fails while the browser downloads the footage (`server sent no data`,
+`delayRender`) is rendered again after a wait: 15 s, then 30 s. The partial file is removed
+before each retry. Two retries by default; `--render-retries=0` turns this off and
+`--retry-delay=<s>` sets the first wait.
+
 **Tests.** `npm test` runs `node --test` over `tests/`: the rules that decide whether a
 part is reused (`checkPartInfo`, `verifyPartFile`) and the b-roll plan check
 (`validateBrollPlan`), with sidecars and plans from `tests/fixtures/`. No render and no

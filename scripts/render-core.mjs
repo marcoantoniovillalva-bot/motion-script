@@ -351,6 +351,49 @@ async function preflight({ outDir, partsCount, audioOnly, brollOnly, seconds, wi
   return effectiveConcurrency;
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Errors that a second attempt usually fixes. The reported one: the browser tab that
+ * renders a part loses the stream of the multi-GB composited footage, its delayRender
+ * times out, and Remotion reports "Downloading … failed: server sent no data for 20
+ * seconds". The file is fine and the next attempt reads it.
+ * Exported so the retry rule can be checked without a render.
+ */
+export function isTransientRenderError(error) {
+  const text = `${error?.message ?? error}\n${error?.stack ?? ''}`;
+  return /delayRender|server sent no data|Downloading .* failed|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up|timed out|ETIMEDOUT/i.test(text);
+}
+
+/**
+ * Runs one render step and retries it after a wait when it fails for a transient
+ * reason, so a first pass does not need a relaunch by hand. The wait doubles at every
+ * attempt (15 s, then 30 s) and the partial file is removed before each retry.
+ * --render-retries=0 turns the retry off, --retry-delay=<s> sets the first wait.
+ * Exported so the rule can be checked with a stub instead of a real render.
+ */
+export async function withRenderRetry(label, run, { outputLocation, retries, delayMs } = {}) {
+  const rawRetries = Number(argValue('render-retries', '2'));
+  const attempts = retries ?? (Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, rawRetries)) : 2);
+  const firstDelay = delayMs ?? Math.max(0, Number(argValue('retry-delay', '15')) || 0) * 1000;
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      const firstLine = String(error?.message ?? error).split('\n')[0];
+      if (attempt >= attempts || !isTransientRenderError(error)) throw error;
+      const wait = firstDelay * 2 ** attempt;
+      console.error(`\n  ${label}: interrotto (${firstLine})`);
+      console.error(`  riprovo tra ${Math.round(wait / 1000)} s · tentativo ${attempt + 2} di ${attempts + 1}…`);
+      if (outputLocation) await rm(outputLocation, { force: true });
+      await sleep(wait);
+    }
+  }
+}
+
 function concatChunks(chunks, outPath, workDir) {
   const ffmpeg = resolveFfmpeg();
   const listPath = path.join(workDir, 'concat.txt');
@@ -377,7 +420,7 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     console.error('      [--chunks=4] [--resume] [--keep-chunks] [--concurrency=8]');
     console.error('      [--crf=18 (default) | --video-bitrate=45M] [--skip-plan-check]');
     console.error('      [--skip-preflight] [--skip-qc] [--strict-qc] [--skip-loudness]');
-    console.error('      [--skip-seam-check]');
+    console.error('      [--skip-seam-check] [--render-retries=2] [--retry-delay=15]');
     console.error('      [--lufs-target=-14] [--lufs-tolerance=1.5]');
     process.exit(1);
   }
@@ -676,27 +719,33 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     console.log(`\n[parte ${i + 1}/${ranges.length}] frame ${from}-${to} (${fmtDuration(partFrames / FPS)})`);
     const started = Date.now();
     let lastReported = -1;
-    await renderMedia({
-      composition,
-      serveUrl,
-      ...encodeSettings,
-      // Parts carry picture only: an audio track per part is what breaks the joins.
-      ...(audioOnly ? { muted: true } : {}),
-      outputLocation: partPath,
-      inputProps,
-      frameRange: [from, to],
-      concurrency,
-      // The multi-GB composited footage can take >60s to start streaming on a cold proxy.
-      timeoutInMilliseconds: 120000,
-      onProgress: ({ progress }) => {
-        const pct = Math.floor((progress ?? 0) * 100);
-        if (pct <= lastReported || pct % 5 !== 0) return;
-        lastReported = pct;
-        const elapsed = (Date.now() - started) / 1000;
-        const eta = pct > 0 ? (elapsed / pct) * (100 - pct) : 0;
-        console.log(`  ${String(pct).padStart(3)}%  ${fmtDuration(elapsed)} trascorsi, ~${fmtDuration(eta)} rimasti`);
-      },
-    });
+    // A part that dies while the browser streams the footage is retried after a wait
+    // instead of ending the whole run.
+    const renderPart = () => {
+      lastReported = -1; // progress starts again from zero on a retry
+      return renderMedia({
+        composition,
+        serveUrl,
+        ...encodeSettings,
+        // Parts carry picture only: an audio track per part is what breaks the joins.
+        ...(audioOnly ? { muted: true } : {}),
+        outputLocation: partPath,
+        inputProps,
+        frameRange: [from, to],
+        concurrency,
+        // The multi-GB composited footage can take >60s to start streaming on a cold proxy.
+        timeoutInMilliseconds: 120000,
+        onProgress: ({ progress }) => {
+          const pct = Math.floor((progress ?? 0) * 100);
+          if (pct <= lastReported || pct % 5 !== 0) return;
+          lastReported = pct;
+          const elapsed = (Date.now() - started) / 1000;
+          const eta = pct > 0 ? (elapsed / pct) * (100 - pct) : 0;
+          console.log(`  ${String(pct).padStart(3)}%  ${fmtDuration(elapsed)} trascorsi, ~${fmtDuration(eta)} rimasti`);
+        },
+      });
+    };
+    await withRenderRetry(`parte ${i + 1}`, renderPart, { outputLocation: partPath });
 
     // Check the part before signing it: a sidecar is only written for a file that
     // ffprobe agrees with, so --resume can never reuse a broken part.
@@ -742,16 +791,21 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
     if (audioOnly) {
       const audioPath = path.join(chunkDir, 'audio-full.wav');
       console.log('\nRender dell\'audio continuo su tutta la durata…');
-      await renderMedia({
-        composition,
-        serveUrl,
-        codec: 'wav',
-        outputLocation: audioPath,
-        inputProps,
-        frameRange: [rangeFrom, rangeTo],
-        concurrency,
-        timeoutInMilliseconds: 120000,
-      });
+      await withRenderRetry(
+        'audio',
+        () =>
+          renderMedia({
+            composition,
+            serveUrl,
+            codec: 'wav',
+            outputLocation: audioPath,
+            inputProps,
+            frameRange: [rangeFrom, rangeTo],
+            concurrency,
+            timeoutInMilliseconds: 120000,
+          }),
+        { outputLocation: audioPath },
+      );
       const muxedPath = path.join(chunkDir, `muxed${path.extname(outPath) || '.mp4'}`);
       muxContinuousAudio(outPath, audioPath, muxedPath, rangeFrames / FPS);
       await rm(outPath, { force: true });
