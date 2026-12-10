@@ -95,9 +95,10 @@ before each retry. Two retries by default; `--render-retries=0` turns this off a
 `--retry-delay=<s>` sets the first wait.
 
 **Tests.** `npm test` runs `node --test` over `tests/`: the rules that decide whether a
-part is reused (`checkPartInfo`, `verifyPartFile`) and the b-roll plan check
-(`validateBrollPlan`), with a plan from `tests/fixtures/`. No render and no
-browser: the "video" is a few bytes of text and ffprobe is replaced by a stub.
+part is reused (`checkPartInfo`, `verifyPartFile`), the b-roll plan check
+(`validateBrollPlan`), the retry rule and the readable-file check of the preflight. No
+render and no browser: the "video" is a few bytes of text, and ffprobe, the failing
+step and the files are stubs or temp files.
 
 **Quality by default.** The video is encoded at constant quality, `--crf=18`: the encoder
 spends bits only where the picture needs them. The old fixed 45 Mbps made a 6.2 GB master
