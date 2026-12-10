@@ -83,8 +83,7 @@ Other flags: `--captions=<other-language.json>`, `--music=<file in public/>`,
 `--music-volume=0.1`, `--concurrency=8`, `--video-bitrate=45M`, `--frames=0-400`,
 `--keep-chunks`, `--skip-plan-check`, `--skip-preflight`.
 
-**Preflight.** Before bundling, the render checks the tools it calls (`ffmpeg`, `ffprobe`),
-the free memory and the free disk space. Peak space with `--chunks` is the parts, the joined
+**Preflight.** Before bundling, the render checks that the footage and the music can be read (not empty, not locked by another program), the tools it calls (`ffmpeg`, `ffprobe`), the free memory and the free disk space. Peak space with `--chunks` is the parts, the joined
 picture and the muxed copy at the same time, plus the whole audio track as wav; the size of
 the picture is estimated from the measured CRF curve. If the total does not fit, the render
 stops in one second and says how much it needs and where. Tight memory lowers `--concurrency`

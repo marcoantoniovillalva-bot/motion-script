@@ -15,7 +15,7 @@
 //    (it used to produce a NaN frame count and an empty video).
 //  - --frames is validated instead of silently becoming NaN.
 
-import { existsSync, statSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, openSync, readSync, statSync, writeFileSync } from 'fs';
 import { mkdir, readFile, rename, copyFile, link, rm, statfs } from 'fs/promises';
 import { spawnSync } from 'child_process';
 import os from 'os';
@@ -226,6 +226,29 @@ function estimateVideoBytes({ seconds, width, height, crf, videoBitrate, brollOn
   return (mbps * 1e6 / 8) * seconds;
 }
 
+/**
+ * Why the render cannot read a file, or null when it can. It opens the file and reads
+ * one byte: existsSync() is true for a file locked by another program, and a 0-byte file
+ * only fails in the middle of the render.
+ */
+function readBlockedReason(file) {
+  if (!existsSync(file)) return 'file non trovato';
+  try {
+    const stats = statSync(file);
+    if (!stats.isFile()) return 'non è un file';
+    if (stats.size === 0) return 'file vuoto (0 byte)';
+    const fd = openSync(file, 'r');
+    try {
+      readSync(fd, Buffer.alloc(1), 0, 1, 0);
+    } finally {
+      closeSync(fd);
+    }
+    return null;
+  } catch (error) {
+    return `non leggibile (${error.code ?? error.message})`;
+  }
+}
+
 /** Free bytes on the file system that holds `dir`, or null when unreadable. */
 async function freeBytesAt(dir) {
   try {
@@ -275,17 +298,24 @@ function muxContinuousAudio(videoPath, audioPath, outPath, seconds) {
 }
 
 /**
- * Checks before the bundle: the tools the render calls, the memory the browser tabs
- * need, and the space the files will take. A render that cannot finish says so in one
- * second, not after an hour. --skip-preflight reports the problems and goes on.
+ * Checks before the bundle: that the footage and the music can be read, the tools the
+ * render calls, the memory the browser tabs need, and the space the files will take.
+ * A render that cannot finish says so in one second, not after an hour.
+ * --skip-preflight reports the problems and goes on.
  *
  * Peak space, with --chunks: the parts, the joined picture and the muxed copy all
  * exist at the same moment, plus the whole audio track as wav.
  * Returns the concurrency to use (lowered when memory is tight).
  */
-async function preflight({ outDir, partsCount, audioOnly, brollOnly, seconds, width, height, crf, videoBitrate, concurrency }) {
+async function preflight({ outDir, partsCount, audioOnly, brollOnly, seconds, width, height, crf, videoBitrate, concurrency, inputs }) {
   const problems = [];
   const notes = [];
+
+  // --- files the browser reads through staticFile() ------------------------
+  for (const { what, file } of inputs) {
+    const reason = readBlockedReason(file);
+    if (reason) problems.push(`${what}: ${reason} — ${file}`);
+  }
 
   // --- tools ---------------------------------------------------------------
   if (spawnSync(resolveFfmpeg(), ['-version'], { stdio: 'ignore', timeout: 20000 }).status !== 0) {
@@ -601,7 +631,12 @@ export async function runTalkingHeadRender({ rootDir, defaultFormat = 'vertical'
   const audioOnly = multiPart && !brollOnly;
   const chunkDir = path.join(path.dirname(outPath), `.chunks-${slug}-${path.basename(outPath, path.extname(outPath))}`);
 
+  const inputFiles = [
+    { what: 'footage', file: publicCompositedPath },
+    ...(musicSrc ? [{ what: 'musica', file: path.join(publicDir, musicSrc) }] : []),
+  ];
   const concurrency = await preflight({
+    inputs: inputFiles,
     outDir: path.dirname(outPath),
     partsCount: ranges.length,
     audioOnly,
