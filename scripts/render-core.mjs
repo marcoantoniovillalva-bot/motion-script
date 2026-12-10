@@ -49,7 +49,7 @@ const TEMPLATES = new Set(['card', 'split', 'pip', 'takeover', 'bubbles']);
  * by content, not by size, so a second file that happens to have the same size is still
  * replaced. Returns the sha256 of the footage, which also signs the render parts.
  */
-export async function ensurePublicFootage(sourcePath, targetPath) {
+async function ensurePublicFootage(sourcePath, targetPath) {
   console.log(`Impronta del footage (${formatBytes(statSync(sourcePath).size)}): calcolo sha256…`);
   const startedHash = Date.now();
   const sourceHash = await sha256File(sourcePath);

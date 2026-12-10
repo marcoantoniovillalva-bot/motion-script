@@ -122,8 +122,8 @@ function frameCountFromProbe(data, file) {
 }
 
 /**
- * Basic facts about a video file: streams, size in pixels, frame rate, frame count
- * and duration. Used by the post-render check and by the part verification.
+ * Basic facts about a video file: video and audio tracks, size in pixels, frame rate,
+ * frame count and duration. Used by the post-render check and the part verification.
  */
 export function readVideoInfo(file) {
   const data = probe(file) ?? probeWithFfmpeg(file);
@@ -134,7 +134,6 @@ export function readVideoInfo(file) {
   const duration = Number(data.format?.duration ?? video?.duration);
   return {
     noFfprobe: Boolean(data._noFfprobe),
-    streams,
     video,
     audio,
     width: video?.width ?? null,
@@ -364,7 +363,10 @@ export function qcRender({
  *
  * Returns { ok, seams: [{ time, maxGapMs, packets }], errors, warnings }.
  */
-export function verifyAudioSeams(file, boundaries, { warnMs = 5, failMs = 15 } = {}) {
+export function verifyAudioSeams(file, boundaries) {
+  // A gap over 5 ms is worth a warning; over 15 ms is a hole that drifts the lipsync.
+  const warnMs = 5;
+  const failMs = 15;
   const seams = [];
   const errors = [];
   const warnings = [];

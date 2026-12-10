@@ -34,7 +34,7 @@ export async function sha256File(file) {
 }
 
 /** JSON with sorted keys, so the same data always hashes the same way. */
-export function stableJson(value) {
+function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (value && typeof value === 'object') {
     const keys = Object.keys(value).sort();

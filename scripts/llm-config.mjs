@@ -47,12 +47,6 @@ export function getConfig() {
   };
 }
 
-// Extract the first {...} JSON object from a reply (safety net).
-function extractJson(text) {
-  const m = String(text ?? '').match(/\{[\s\S]*\}/);
-  return m ? m[0] : null;
-}
-
 // Select the usable raw text from an assistant message (reasoning models may put
 // the answer in `reasoning` while `content` is empty) and extract the first
 // {...} JSON object from it, falling back to the raw text. Single source of
